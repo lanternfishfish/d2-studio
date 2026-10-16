@@ -1,0 +1,23 @@
+[package]
+name = "d2studio"
+version = "0.1.0"
+edition = "2021"
+description = "D2 Studio —— 所见即所得的 D2 架构图编辑器（本地单文件服务）"
+license = "MPL-2.0"
+publish = false
+
+[[bin]]
+name = "d2studio"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+rust-embed = "8"
+tiny_http = "0.12"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

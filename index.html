@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN" data-app-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>D2 Studio · 所见即所得的架构图编辑器</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%236c8cff'/%3E%3Ctext x='16' y='22' font-size='15' font-family='sans-serif' font-weight='700' fill='white' text-anchor='middle'%3ED2%3C/text%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- ── 顶栏 ───────────────────────────────────────────── -->
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">D2</span>
+          <span class="brand-name">Studio</span>
+        </div>
+
+        <div class="tgroup" role="group" aria-label="文件">
+          <button class="btn" id="btn-new" title="新建 (Ctrl+N)">新建</button>
+          <button class="btn" id="btn-open" title="打开 .d2 文件 (Ctrl+O)">打开</button>
+          <button class="btn" id="btn-save" title="保存为 .d2 文件 (Ctrl+S)">保存</button>
+          <span class="tsep"></span>
+          <button class="btn" id="btn-svg" title="导出 SVG (Ctrl+Shift+S)">SVG</button>
+          <button class="btn" id="btn-png" title="导出 PNG (2x)">PNG</button>
+          <button class="btn" id="btn-copy" title="复制 SVG 源码">复制</button>
+          <input type="file" id="file-input" accept=".d2,.txt,text/plain" hidden />
+        </div>
+
+        <div class="tgroup" role="group" aria-label="编译器设置">
+          <label class="field">
+            <span class="field-label">布局</span>
+            <select id="sel-layout" class="select" title="「跟随源码」= 不指定引擎，交给源码里的 vars.d2-config，或 D2 自己的默认值">
+              <option value="source">跟随源码</option>
+              <option value="dagre">dagre</option>
+              <option value="elk">elk</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">主题</span>
+            <select id="sel-theme" class="select"></select>
+          </label>
+          <span class="tsep"></span>
+          <div class="seg" role="group" aria-label="明暗">
+            <button class="seg-btn" data-apptheme="light" title="浅色界面">浅色</button>
+            <button class="seg-btn" data-apptheme="dark" title="深色界面">深色</button>
+          </div>
+        </div>
+
+        <div class="spacer"></div>
+
+        <div class="tgroup" role="group" aria-label="渲染选项">
+          <button class="btn toggle" id="btn-sketch" title="手绘风格 (sketch)">✎ 手绘</button>
+          <button class="btn toggle" id="btn-center" title="内容居中">居中</button>
+          <label class="field" title="内边距 (pad)">
+            <span class="field-label">边距</span>
+            <input type="number" id="num-pad" class="num" min="0" max="400" step="10" value="60" />
+          </label>
+        </div>
+      </header>
+
+      <!-- ── 主工作区 ───────────────────────────────────────── -->
+      <main class="workspace" id="workspace">
+        <!-- 左：源码 -->
+        <section class="pane pane-editor" id="pane-editor">
+          <div class="pane-head">
+            <span class="pane-title">源代码</span>
+            <span class="chip" id="chip-dirty" hidden title="已自动存到浏览器本地；这里指还没导出成 .d2 文件">未导出</span>
+            <div class="spacer"></div>
+            <label class="field compact">
+              <span class="field-label">示例</span>
+              <select id="sel-example" class="select"></select>
+            </label>
+          </div>
+          <div class="editor-host" id="editor-host"></div>
+          <div class="problems" id="problems" hidden>
+            <div class="problems-head">
+              <span class="dot dot-error"></span>
+              <span id="problems-title">编译失败</span>
+              <div class="spacer"></div>
+              <button class="icon-btn" id="btn-problems-close" title="收起">✕</button>
+            </div>
+            <ul class="problems-list" id="problems-list"></ul>
+          </div>
+        </section>
+
+        <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0">
+          <span class="splitter-grip"></span>
+        </div>
+
+        <!-- 右：预览 -->
+        <section class="pane pane-preview" id="pane-preview">
+          <div class="pane-head">
+            <span class="pane-title">预览</span>
+            <span class="chip chip-muted" id="chip-stats"></span>
+            <div class="spacer"></div>
+            <div class="zoom-group">
+              <button class="icon-btn" id="btn-zoom-out" title="缩小 (−)">−</button>
+              <button class="zoom-label" id="btn-zoom-fit" title="适应窗口 (F)，双击预览也可复位">100%</button>
+              <button class="icon-btn" id="btn-zoom-in" title="放大 (+)">+</button>
+            </div>
+          </div>
+
+          <div class="stage" id="stage">
+            <div class="canvas" id="canvas"></div>
+
+            <div class="stage-overlay" id="stage-empty">
+              <div class="empty-card">
+                <div class="empty-icon">◇</div>
+                <p>在左侧写 D2 代码，这里会实时渲染</p>
+              </div>
+            </div>
+
+            <div class="stage-overlay" id="stage-loading" hidden>
+              <div class="spinner"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- ── 状态栏 ─────────────────────────────────────────── -->
+      <footer class="statusbar">
+        <span class="status-item" id="status-cursor">行 1，列 1</span>
+        <span class="status-item" id="status-msg">就绪</span>
+        <div class="spacer"></div>
+        <span class="status-item" id="status-time"></span>
+        <span class="status-item" id="status-node">D2 <span id="status-version">—</span> · WASM</span>
+      </footer>
+    </div>
+
+    <div class="toasts" id="toasts"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

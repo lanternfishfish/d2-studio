@@ -1,0 +1,16 @@
+# 统一用 LF：仓库里和工作区里都是 LF。
+#
+# Windows 下的 git 默认 core.autocrlf=true，检出时会把文本文件转成 CRLF，
+# 于是每次 `git add` 都刷一堆 "LF will be replaced by CRLF" 警告，
+# 多人协作时还会来回产生无意义的 diff。这里固定成 LF。
+#
+# 本项目的工具链（Node / Vite / Cargo）都不介意 LF。
+
+* text=auto eol=lf
+
+# 下面这些明确按二进制处理，不做任何换行转换
+*.exe  binary
+*.png  binary
+*.ico  binary
+*.woff binary
+*.woff2 binary
