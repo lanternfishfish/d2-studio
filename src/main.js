@@ -12,6 +12,7 @@ import { Viewer } from './viewer.js';
 import { buildSourceIndex } from './source-index.js';
 import { THEMES, AUTO_THEME, themeIsDark } from './themes.js';
 import { EXAMPLES, DEFAULT_SOURCE } from './examples.js';
+import { initLibrary } from './library.js';
 
 /* ── 小工具 ─────────────────────────────────────────────── */
 
@@ -530,6 +531,19 @@ function init() {
   });
 
   window.__d2studio = app; // 调试用
+
+  /* 图库：把图存到后端（SQLite / REST / MCP 同一份数据） */
+  initLibrary({
+    getSource: () => app.editor.getDoc(),
+    setSource: (text, name) => {
+      app.editor.setDoc(text);
+      app.fileName = (name || 'diagram') + '.d2';
+      markDirty(false);
+      refreshIndex();
+      renderNow();
+      app.viewer.autoFit = true;
+    },
+  });
 
   // 文档本来就会自动存进 localStorage，关页面时不必再弹「未保存」确认框
 }

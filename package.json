@@ -1,13 +1,15 @@
 {
   "name": "d2-studio",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "所见即所得的 D2 架构图编辑器：左侧编辑，右侧实时渲染",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "dev:backend": "npm --prefix backend run dev",
+    "build:exe": "npm --prefix backend run build-exe",
     "binary": "npm run build && cargo build --release --manifest-path server/Cargo.toml",
     "binary:run": "cargo run --release --manifest-path server/Cargo.toml --"
   },

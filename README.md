@@ -23,6 +23,9 @@ npm run preview
 
 ## 打包成单文件二进制
 
+> **v0.2 起主推 `npm run build:exe` 的「后端版」单文件 exe（含图库 / REST / MCP，见下一节）。**
+> 本节是 v0.1 的 Rust 纯前端版（`server/`），保留作参考。
+
 前端和 D2 引擎整个嵌进一个可执行文件里，拷到任何机器上双击就能用，
 不需要 Node、不需要联网、不需要额外文件。
 
@@ -61,6 +64,75 @@ d2studio --help
 3. `file://` 下 localStorage 按文件路径隔离，改名或挪位置就丢配置。
 
 二进制没有这些问题——它有真正的 http origin，一行补丁都不需要。
+
+## 图库、REST 与 MCP（后端版，v0.2）
+
+v0.2 提供一个 Node 后端（`backend/`），把编辑器升级成「可被 AI 和团队调用」的图基础设施：
+
+- **SQLite 存储**：图（源码 + 名称 / 描述 / 标签）存进本地 SQLite；前端顶栏新增「图库」面板，保存 / 打开 / 删除 / 复制导出链接。后端不在线时图库按钮自动置灰，编辑器照常用浏览器 localStorage 离线工作
+- **REST API**：图的 CRUD、渲染、导出
+- **MCP 接口**（stdio）：给 DSH / Claude / Cursor 等 AI 工具调用——AI 可以自己写 D2 码、渲染成 SVG、看编译错误再改
+- **导出链接**：`/api/diagrams/:id/export.svg` 一张图一个 URL，浏览器 / 聊天里直接看渲染效果（SVG 自包含、字体内嵌）
+
+### 跑后端（开发）
+
+```bash
+npm install                 # 仓库根目录
+npm run dev                 # 终端 1：前端开发服务器（5173，/api 自动代理到后端）
+cd backend && npm install && npm run dev    # 终端 2：后端（8360，REST + 静态）
+```
+
+打开 http://127.0.0.1:5173 ，点顶栏「图库」即可存取。
+
+### 打成一个 exe（零依赖发行）
+
+```bash
+npm run build               # 前端产物（必须：dist/ 会被嵌进 exe）
+npm run build:exe           # esbuild 打包 + Node SEA 注入 → backend/build/d2studio.exe（约 130MB）
+```
+
+单个 exe 里包含：前端 + SQLite + REST + MCP + D2 渲染引擎（22MB WASM 内嵌），拷到任何机器双击就能用：
+
+```
+d2studio                    # 启动：浏览器打开编辑器 + REST API（8360）
+d2studio -p 9000            # 换端口
+d2studio -H 0.0.0.0         # 局域网访问
+d2studio mcp                # 以 MCP 服务方式运行（stdio，给 AI 用）
+d2studio --db ./x.db        # 指定数据库文件（默认在系统数据目录）
+```
+
+### REST 速览
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/diagrams` | 列表（`?q=` 搜索、`?tag=` 过滤、`?include=source`） |
+| POST | `/api/diagrams` | 新建 `{name?, description?, tags?, source}` |
+| GET | `/api/diagrams/:id` | 详情（含源码） |
+| PUT | `/api/diagrams/:id` | 更新（只更新提供的字段） |
+| DELETE | `/api/diagrams/:id` | 删除 |
+| POST | `/api/render` | 渲染 `{source, layout?, themeID?, darkThemeID?, sketch?, center?, pad?, scale?}` → `{svg, renderOptions, durationMs}`；编译失败返回 422 + `errors[]`（带 range） |
+| GET | `/api/diagrams/:id/export.svg` | 导出图（SVG 自包含，可直接分享） |
+
+渲染选项沿用「跟随源码」语义：不传 `layout` / `themeID` 就交给源码里的 `vars.d2-config`（和前端行为一致）。
+
+### MCP 工具
+
+`diagram_list` / `diagram_get` / `diagram_create` / `diagram_update` / `diagram_delete` / `diagram_render`
+
+在支持 MCP 的客户端（DSH、Claude Desktop、Cursor…）里注册一个 stdio server：
+
+```json
+{
+  "mcpServers": {
+    "d2studio": { "command": "C:\\path\\to\\d2studio.exe", "args": ["mcp"] }
+  }
+}
+```
+
+### 两个后端？
+
+`server/`（Rust，v0.1 的纯离线单文件版）保留作参考；`backend/`（Node）是当前主推的能力版。
+两者都托管同一个前端；`backend/` 额外提供存储 / REST / MCP，发行物是 `backend/build/d2studio.exe`。
 
 ## 功能
 
@@ -115,7 +187,15 @@ src/source-index.js   从源码里扫出节点 id 与行号区间（双向联动
 src/viewer.js         预览：平移缩放 + 图元命中选择框
 src/examples.js       内置示例
 src/themes.js         D2 主题表
+src/library.js        图库面板（存/取后端 SQLite，v0.2）
 src/styles.css        样式（明暗两套 CSS 变量）
+backend/              后端（Node，v0.2）：SQLite + REST + MCP + 渲染
+  src/main.ts         CLI 入口（serve / mcp）
+  src/api.ts          REST 路由 + 静态托管
+  src/db.ts           SQLite 存储（node:sqlite）
+  src/d2-engine.ts    D2 渲染引擎（主线程跑 Go WASM，串行队列）
+  src/mcp.ts          MCP stdio 服务
+  scripts/            资产内嵌 / exe 打包 / 冒烟测试
 ```
 
 ### 几个实现上的坑

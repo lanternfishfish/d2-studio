@@ -2,12 +2,16 @@
 node_modules/
 
 # ── 构建产物 ────────────────────────────────────────────────
-# 前端产物：由 `npm run build` 生成，会被嵌进 Rust 二进制里。
-# 不是源码，不提交；要跑 `npm run binary` 请先 `npm install`。
+# 前端产物：由 `npm run build` 生成，会被嵌进 Rust 二进制 / Node 后端里。
+# 不是源码，不提交；要跑 `npm run binary` / `npm run build-exe` 请先 `npm install`。
 dist/
 
 # Rust 编译产物
 server/target/
+
+# ── 后端构建产物（d2studio.exe / bundle / SEA blob / 生成的内嵌资产） ──
+backend/build/
+backend/src/generated/
 
 # ── 编辑器 / 操作系统 ───────────────────────────────────────
 .DS_Store

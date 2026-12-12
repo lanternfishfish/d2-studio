@@ -708,3 +708,154 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── 图库抽屉 ────────────────────────────────────────────── */
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  z-index: 40;
+}
+
+.drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(420px, 88vw);
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer[hidden] {
+  display: none;
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.library-toolbar {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.library-toolbar .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.input {
+  font: 13px/1.5 var(--sans);
+  color: var(--text);
+  background: var(--stage-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 5px 9px;
+  outline: none;
+}
+
+.input:focus {
+  border-color: var(--accent);
+}
+
+.library-list {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+}
+
+.library-list.loading {
+  opacity: 0.6;
+}
+
+.library-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+}
+
+.library-item:hover {
+  background: var(--accent-soft);
+}
+
+.library-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.library-item-title {
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-item-meta {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-item-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn-sm {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.btn-sm.primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn-sm.primary:hover {
+  color: var(--text);
+}
+
+.btn-sm.danger {
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.btn-sm.danger:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+.library-empty {
+  text-align: center;
+  color: var(--text-faint);
+  padding: 24px 8px;
+  font-size: 12px;
+}
+
+.library-hint {
+  margin: 0;
+  padding: 8px 14px 12px;
+  color: var(--text-faint);
+  font-size: 12px;
+}

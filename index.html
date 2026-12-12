@@ -23,6 +23,8 @@
           <button class="btn" id="btn-svg" title="导出 SVG (Ctrl+Shift+S)">SVG</button>
           <button class="btn" id="btn-png" title="导出 PNG (2x)">PNG</button>
           <button class="btn" id="btn-copy" title="复制 SVG 源码">复制</button>
+          <span class="tsep"></span>
+          <button class="btn" id="btn-library" title="图库（存到后端 SQLite）">图库</button>
           <input type="file" id="file-input" accept=".d2,.txt,text/plain" hidden />
         </div>
 
@@ -116,6 +118,22 @@
           </div>
         </section>
       </main>
+
+      <!-- ── 图库抽屉（后端在线时可用） ────────────────────── -->
+      <div class="drawer-backdrop" id="library-backdrop" hidden></div>
+      <aside class="drawer" id="library" hidden aria-label="图库">
+        <div class="drawer-head">
+          <span class="pane-title">图库</span>
+          <div class="spacer"></div>
+          <button class="icon-btn" id="btn-library-close" title="关闭 (Esc)">✕</button>
+        </div>
+        <div class="library-toolbar">
+          <input class="input" id="library-search" placeholder="搜索名称 / 标签…" />
+          <button class="btn" id="btn-library-save" title="把当前源码存进图库">＋ 保存当前</button>
+        </div>
+        <ul class="library-list" id="library-list"></ul>
+        <p class="library-hint" id="library-hint"></p>
+      </aside>
 
       <!-- ── 状态栏 ─────────────────────────────────────────── -->
       <footer class="statusbar">

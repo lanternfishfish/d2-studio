@@ -1,0 +1,181 @@
+// d2studio 后端入口：`serve`（默认，REST + 静态前端）和 `mcp`（MCP stdio 服务）。
+// 与旧版 Rust 二进制的 CLI 保持兼容：-p / -H / --help / --version。
+
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { DiagramStore } from './db.js';
+import { D2Engine } from './d2-engine.js';
+import { buildApp } from './api.js';
+import { runMcpServer } from './mcp.js';
+import { META } from './generated/embedded.js';
+
+const APP_VERSION = META.appVersion;
+const DEFAULT_PORT = 8360;
+const PORT_SCAN = 20;
+
+const HELP = `D2 Studio —— 所见即所得的 D2 架构图编辑器（后端版）
+
+启动后同时提供：
+  · 编辑器网页（内嵌前端，浏览器打开即用）
+  · REST API（图 CRUD / 渲染 / 导出），见 /api 下的接口
+  · MCP 接口（给 AI 用）：d2studio mcp
+
+用法:
+    d2studio [serve] [-p 端口] [-H 地址] [--db 数据库文件]
+    d2studio mcp [--db 数据库文件]
+
+选项:
+  -p, --port <端口>  监听端口 [默认: ${DEFAULT_PORT}]（被占用会自动往后找）
+  -H, --host <地址>  监听地址 [默认: 127.0.0.1]
+      --db <文件>     SQLite 数据库文件 [默认: 系统数据目录下的 d2studio.db]
+  -h, --help         显示这份帮助
+  -V, --version      显示版本号
+
+REST 速览:
+  GET    /api/diagrams              列表（?q= 搜索, ?tag= 过滤）
+  POST   /api/diagrams              新建 {name?, tags?, source}
+  GET    /api/diagrams/:id          详情（含源码）
+  PUT    /api/diagrams/:id          更新
+  DELETE /api/diagrams/:id          删除
+  POST   /api/render                渲染 {source, layout?, themeID?, ...} → SVG
+  GET    /api/diagrams/:id/export.svg  导出图（浏览器/聊天里直接看）
+
+例子:
+    d2studio                   在 127.0.0.1:8360 上打开
+    d2studio -p 9000           换个端口
+    d2studio -H 0.0.0.0        让同一局域网的其他设备也能访问
+    d2studio mcp               启动 MCP 服务（给 AI 工具调用）
+`;
+
+interface Cli {
+  cmd: 'serve' | 'mcp';
+  port: number;
+  host: string;
+  db: string | null;
+}
+
+function parseArgs(argv: string[]): Cli {
+  const cli: Cli = { cmd: 'serve', port: DEFAULT_PORT, host: '127.0.0.1', db: null };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    switch (arg) {
+      case 'serve':
+      case 'mcp':
+        cli.cmd = arg;
+        break;
+      case '-p':
+      case '--port': {
+        const value = Number(argv[++i]);
+        if (!Number.isInteger(value) || value < 0 || value > 65535) {
+          console.error('  参数错误：端口必须是 0~65535 的整数\n');
+          process.exit(1);
+        }
+        cli.port = value;
+        break;
+      }
+      case '-H':
+      case '--host':
+        cli.host = argv[++i] ?? '';
+        break;
+      case '--db':
+        cli.db = argv[++i] ?? null;
+        break;
+      case '-h':
+      case '--help':
+        console.log(HELP);
+        process.exit(0);
+        break;
+      case '-V':
+      case '--version':
+        console.log(`d2studio ${APP_VERSION}`);
+        process.exit(0);
+        break;
+      default:
+        console.error(`  未知参数：${arg}\n`);
+        console.error(HELP);
+        process.exit(1);
+    }
+  }
+  if (!cli.host) {
+    console.error('  参数错误：--host 不能为空\n');
+    process.exit(1);
+  }
+  return cli;
+}
+
+function defaultDbPath(): string {
+  if (process.env.D2STUDIO_DB) return process.env.D2STUDIO_DB;
+  const base =
+    process.platform === 'win32'
+      ? process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+      : process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share');
+  return join(base, 'd2studio', 'd2studio.db');
+}
+
+function shownHost(host: string): string {
+  return host === '0.0.0.0' || host === '::' || host === '[::]' ? '127.0.0.1' : host;
+}
+
+function isLoopback(host: string): boolean {
+  return host === 'localhost' || host === '::1' || host.startsWith('127.');
+}
+
+function banner(cli: Cli, port: number, fellBack: boolean, url: string, dbPath: string) {
+  console.log();
+  console.log(`  D2 Studio  v${APP_VERSION}`);
+  console.log('  ' + '─'.repeat(44));
+  if (fellBack) {
+    console.log(`  提示：端口 ${cli.port} 被占用，已改用 ${port}`);
+    console.log();
+  }
+  if (!isLoopback(cli.host)) {
+    console.log(`  注意：正在监听 ${cli.host}，同网络的其他设备也能访问。`);
+    console.log();
+  }
+  console.log('  用浏览器打开这个地址：');
+  console.log();
+  console.log(`      ${url}`);
+  console.log();
+  console.log(`  图库数据库：${dbPath}`);
+  console.log('  REST API：/api/...（见 --help）；AI 接口：d2studio mcp');
+  console.log('  换端口用 -p，看全部参数用 --help。Ctrl+C 停止。');
+  console.log();
+}
+
+async function serve(cli: Cli, store: DiagramStore, engine: D2Engine) {
+  let lastError = '';
+  let port = cli.port;
+  for (let attempt = 0; attempt <= PORT_SCAN; attempt++) {
+    const candidate = cli.port === 0 ? 0 : cli.port + attempt;
+    try {
+      const app = await buildApp({ store, engine, version: APP_VERSION });
+      await app.listen({ port: candidate, host: cli.host });
+      const actual = (app.server.address() as any)?.port ?? candidate;
+      const url = `http://${shownHost(cli.host)}:${actual}/`;
+      banner(cli, actual, cli.port !== 0 && actual !== cli.port, url, cli.db ?? defaultDbPath());
+      return;
+    } catch (err: any) {
+      lastError = err?.message ?? String(err);
+      if (candidate === 0) break; // 0 是系统随机端口，失败就是真失败
+    }
+  }
+  console.error(`\n  启动失败：${cli.host}:${cli.port} —— ${lastError}\n`);
+  process.exit(1);
+}
+
+async function main() {
+  const cli = parseArgs(process.argv.slice(2));
+  const dbPath = cli.db ?? defaultDbPath();
+  const store = await DiagramStore.open(dbPath);
+  const engine = new D2Engine();
+  if (cli.cmd === 'mcp') {
+    await runMcpServer({ store, engine });
+  } else {
+    await serve(cli, store, engine);
+  }
+}
+
+main().catch((err) => {
+  console.error(`\n  启动失败：${err?.message ?? err}\n`);
+  process.exit(1);
+});
