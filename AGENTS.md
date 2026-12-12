@@ -157,6 +157,15 @@ CodeMirror onChange
 17. **改前端后必须重新 `npm run build` 再 `npm run build:exe`**：`dist/` 会被打进 exe，
     embed-assets.mjs 按内容哈希判断是否重新生成（内容没变会跳过）。
 
+18. **MCP 是 REST 的薄客户端，业务逻辑不要写第二份。** `mcp.ts` 里的工具全部走
+    `apiFetch()` → `{apiBase}/api/*`；`main.ts` 的 `resolveApiBase()` 负责探测运行中的
+    后端（--api > D2STUDIO_API > 8360），没有就自动起一个随机端口的完整服务。
+    注意 DELETE 这类空 body 请求**不要**带 `Content-Type: application/json`——
+    Fastify 会报 400（Body cannot be empty...）。
+
+19. **自动启动的 MCP 服务用 `port: 0`（随机端口）**：这样即使默认 8360 被别的进程占着
+    （比如旧版 d2studio 还在跑）也不会冲突。探测失败时不会绑错端口。
+
 ## 验证改动
 
 `npm run dev` 起服务后，在浏览器控制台里直接驱动，不用手点 UI：

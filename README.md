@@ -59,7 +59,16 @@ d2studio --db ./x.db        # 指定数据库文件（默认在系统数据目�
 
 ## 给 AI 用：MCP
 
-后端以 stdio 提供 6 个工具：
+MCP 服务是 REST API 的**薄客户端**——每个工具背后都是一次 HTTP 调用，业务逻辑只在 REST 里有一份。
+`d2studio mcp` 启动时会先探测运行中的后端（默认 `http://127.0.0.1:8360`）：
+
+- **serve 在跑** → 直接连它（轻量，不重复加载 22MB 引擎）
+- **serve 没跑** → 在本进程自动起一个完整服务（随机端口），再走本地 HTTP 调自己，
+  所以单独用 `d2studio mcp` 也能工作
+
+后端地址可用 `--api http://127.0.0.1:9000`（或环境变量 `D2STUDIO_API`）指定。
+
+6 个工具：
 
 `diagram_list` / `diagram_get` / `diagram_create` / `diagram_update` / `diagram_delete` / `diagram_render`
 

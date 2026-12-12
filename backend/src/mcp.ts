@@ -1,7 +1,12 @@
 // MCP（Model Context Protocol）服务：stdio 传输，供 DSH / Claude / Cursor 等
 // AI 工具调用。暴露：图的 CRUD + 渲染（写 D2 码 → 出 SVG → 看错误 → 改）。
 //
-// 用法：`d2studio mcp`。注意：MCP 用 stdout 走协议，任何日志都写 stderr。
+// 实现：MCP 是 REST API 的**薄客户端**——所有工具背后都是对
+// `{apiBase}/api/*` 的 HTTP 调用（apiBase 由 main.ts 解析：优先连运行中的
+// serve，没有则在本进程自动起一个完整服务）。业务逻辑只在 REST 里有一份。
+//
+// 用法：`d2studio mcp [--api http://127.0.0.1:8360]`。
+// 注意：MCP 用 stdout 走协议，任何日志都写 stderr。
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -11,17 +16,35 @@ import {
   McpError,
   ErrorCode,
 } from '@modelcontextprotocol/sdk/types.js';
-import { DiagramStore, type DiagramInput } from './db.js';
-import { D2Engine, D2Error, pickCompileOptions } from './d2-engine.js';
-import { parseD2Errors } from './errors.js';
 
 export interface McpOptions {
-  store: DiagramStore;
-  engine: D2Engine;
+  apiBase: string; // 例如 http://127.0.0.1:8360
 }
 
 function text(content: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(content, null, 2) }] };
+}
+
+/** 调 REST。非 2xx 抛错，错误对象带 status 和 body，便于上层区分编译错误。 */
+async function apiFetch(apiBase: string, path: string, init?: RequestInit): Promise<any> {
+  // 只有带 body 时才设 Content-Type：DELETE 这类空 body 请求带上 json 头，
+  // Fastify 会报 400（Body cannot be empty when content-type is set to application/json）
+  const headers: Record<string, string> = {};
+  if (init?.body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(apiBase + path, { ...init, headers });
+  if (res.status === 204) return null;
+  let body: any = null;
+  try {
+    body = await res.json();
+  } catch { /* 非 JSON */ }
+  if (!res.ok) {
+    const detail = body?.error || (Array.isArray(body?.errors) ? JSON.stringify(body.errors) : String(body ?? `HTTP ${res.status}`));
+    const err: any = new Error(detail);
+    err.status = res.status;
+    err.body = body;
+    throw err;
+  }
+  return body;
 }
 
 function idOf(args: any): number {
@@ -32,18 +55,19 @@ function idOf(args: any): number {
   return id;
 }
 
-function patchOf(args: any): DiagramInput {
-  const patch: Record<string, unknown> = {};
-  for (const key of ['name', 'description', 'source', 'theme'] as const) {
-    if (typeof args?.[key] === 'string') patch[key] = args[key];
+function asError(err: unknown): McpError {
+  if (err instanceof McpError) return err;
+  const e = err as any;
+  const message = e?.message || String(err);
+  const status = Number(e?.status);
+  if (status === 400 || status === 404 || status === 413) {
+    return new McpError(ErrorCode.InvalidParams, message);
   }
-  if (args?.theme === null) patch.theme = null;
-  if (Array.isArray(args?.tags)) patch.tags = args.tags.map(String);
-  return patch;
+  return new McpError(ErrorCode.InternalError, message);
 }
 
 export async function runMcpServer(opts: McpOptions): Promise<void> {
-  const { store, engine } = opts;
+  const { apiBase } = opts;
   const server = new Server(
     { name: 'd2studio', version: '0.2.0' },
     { capabilities: { tools: {} } }
@@ -138,39 +162,51 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
     try {
       switch (name) {
         case 'diagram_list': {
-          const diagrams = store.list({
-            q: typeof args?.query === 'string' && args.query ? args.query : undefined,
-            tag: typeof args?.tag === 'string' && args.tag ? args.tag : undefined,
-            includeSource: args?.includeSource === true,
-          });
+          const params = new URLSearchParams();
+          if (typeof args?.query === 'string' && args.query) params.set('q', args.query);
+          if (typeof args?.tag === 'string' && args.tag) params.set('tag', args.tag);
+          if (args?.includeSource === true) params.set('include', 'source');
+          const qs = params.toString();
+          const { diagrams } = await apiFetch(apiBase, `/api/diagrams${qs ? '?' + qs : ''}`);
           return text({ diagrams });
         }
         case 'diagram_get': {
-          const diagram = store.get(idOf(args));
-          if (!diagram) throw new McpError(ErrorCode.InvalidParams, '图不存在');
+          const id = idOf(args);
+          const { diagram } = await apiFetch(apiBase, `/api/diagrams/${id}`);
           return text({ diagram });
         }
         case 'diagram_create': {
           if (typeof args?.source !== 'string') {
             throw new McpError(ErrorCode.InvalidParams, 'source 是必填的 D2 源码');
           }
-          const diagram = store.create({
-            name: typeof args.name === 'string' ? args.name : undefined,
-            description: typeof args.description === 'string' ? args.description : undefined,
-            tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
-            source: args.source,
+          const { diagram } = await apiFetch(apiBase, '/api/diagrams', {
+            method: 'POST',
+            body: JSON.stringify({
+              name: typeof args.name === 'string' ? args.name : undefined,
+              description: typeof args.description === 'string' ? args.description : undefined,
+              tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
+              source: args.source,
+            }),
           });
           return text({ diagram });
         }
         case 'diagram_update': {
           const id = idOf(args);
-          const diagram = store.update(id, patchOf(args));
-          if (!diagram) throw new McpError(ErrorCode.InvalidParams, '图不存在');
+          const patch: Record<string, unknown> = {};
+          for (const key of ['name', 'description', 'source'] as const) {
+            if (typeof args?.[key] === 'string') patch[key] = args[key];
+          }
+          if (args?.theme === null) patch.theme = null;
+          if (Array.isArray(args?.tags)) patch.tags = args.tags.map(String);
+          const { diagram } = await apiFetch(apiBase, `/api/diagrams/${id}`, {
+            method: 'PUT',
+            body: JSON.stringify(patch),
+          });
           return text({ diagram });
         }
         case 'diagram_delete': {
-          const ok = store.delete(idOf(args));
-          if (!ok) throw new McpError(ErrorCode.InvalidParams, '图不存在');
+          const id = idOf(args);
+          await apiFetch(apiBase, `/api/diagrams/${id}`, { method: 'DELETE' });
           return text({ deleted: true });
         }
         case 'diagram_render': {
@@ -178,35 +214,29 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
           if (typeof args?.source === 'string' && args.source.trim()) {
             source = args.source;
           } else if (args?.id !== undefined) {
-            const diagram = store.get(idOf(args));
-            if (!diagram) throw new McpError(ErrorCode.InvalidParams, '图不存在');
+            const id = idOf(args);
+            const { diagram } = await apiFetch(apiBase, `/api/diagrams/${id}`);
             source = diagram.source;
           } else {
             throw new McpError(ErrorCode.InvalidParams, '需要提供 source 或 id');
           }
-          const options = pickCompileOptions((args ?? {}) as Record<string, unknown>);
-          try {
-            const started = performance.now();
-            const result = await engine.compileRender(source, options);
-            return text({
-              ok: true,
-              svg: result.svg,
-              renderOptions: result.renderOptions,
-              durationMs: Math.round(performance.now() - started),
-            });
-          } catch (err) {
-            if (err instanceof D2Error) {
-              return text({ ok: false, errors: parseD2Errors(err.message) });
-            }
-            throw err;
+          const payload: Record<string, unknown> = { source };
+          for (const key of ['layout', 'themeID', 'darkThemeID', 'sketch', 'center', 'pad', 'scale'] as const) {
+            if (args?.[key] !== undefined && args[key] !== null && args[key] !== '') payload[key] = args[key];
           }
+          const result = await apiFetch(apiBase, '/api/render', { method: 'POST', body: JSON.stringify(payload) });
+          return text(result);
         }
         default:
           throw new McpError(ErrorCode.MethodNotFound, `未知工具：${name}`);
       }
     } catch (err) {
-      if (err instanceof McpError) throw err;
-      throw new McpError(ErrorCode.InternalError, err instanceof Error ? err.message : String(err));
+      // 渲染编译失败（REST 422）不是服务器错误：把 errors 原样给 AI 看
+      const e = err as any;
+      if (e?.status === 422 && Array.isArray(e?.body?.errors)) {
+        return text({ ok: false, errors: e.body.errors });
+      }
+      throw asError(err);
     }
   });
 

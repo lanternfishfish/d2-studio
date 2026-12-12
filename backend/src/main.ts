@@ -22,12 +22,13 @@ const HELP = `D2 Studio —— 所见即所得的 D2 架构图编辑器（后端
 
 用法:
     d2studio [serve] [-p 端口] [-H 地址] [--db 数据库文件]
-    d2studio mcp [--db 数据库文件]
+    d2studio mcp [--api 后端地址] [--db 数据库文件]
 
 选项:
   -p, --port <端口>  监听端口 [默认: ${DEFAULT_PORT}]（被占用会自动往后找）
   -H, --host <地址>  监听地址 [默认: 127.0.0.1]
       --db <文件>     SQLite 数据库文件 [默认: 系统数据目录下的 d2studio.db]
+      --api <地址>    mcp 模式要连的后端 [默认: 自动探测 http://127.0.0.1:${DEFAULT_PORT}]
   -h, --help         显示这份帮助
   -V, --version      显示版本号
 
@@ -44,7 +45,7 @@ REST 速览:
     d2studio                   在 127.0.0.1:8360 上打开
     d2studio -p 9000           换个端口
     d2studio -H 0.0.0.0        让同一局域网的其他设备也能访问
-    d2studio mcp               启动 MCP 服务（给 AI 工具调用）
+    d2studio mcp               启动 MCP 服务（背后走 REST；有 serve 就复用，没有就自己起一个）
 `;
 
 interface Cli {
@@ -52,10 +53,11 @@ interface Cli {
   port: number;
   host: string;
   db: string | null;
+  api: string | null;
 }
 
 function parseArgs(argv: string[]): Cli {
-  const cli: Cli = { cmd: 'serve', port: DEFAULT_PORT, host: '127.0.0.1', db: null };
+  const cli: Cli = { cmd: 'serve', port: DEFAULT_PORT, host: '127.0.0.1', db: null, api: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     switch (arg) {
@@ -79,6 +81,9 @@ function parseArgs(argv: string[]): Cli {
         break;
       case '--db':
         cli.db = argv[++i] ?? null;
+        break;
+      case '--api':
+        cli.api = argv[++i] ?? null;
         break;
       case '-h':
       case '--help':
@@ -165,14 +170,47 @@ async function serve(cli: Cli, store: DiagramStore, engine: D2Engine) {
 
 async function main() {
   const cli = parseArgs(process.argv.slice(2));
+  if (cli.cmd === 'mcp') {
+    const apiBase = await resolveApiBase(cli);
+    await runMcpServer({ apiBase });
+    return;
+  }
   const dbPath = cli.db ?? defaultDbPath();
   const store = await DiagramStore.open(dbPath);
   const engine = new D2Engine();
-  if (cli.cmd === 'mcp') {
-    await runMcpServer({ store, engine });
-  } else {
-    await serve(cli, store, engine);
+  await serve(cli, store, engine);
+}
+
+/**
+ * MCP 模式的 apiBase：
+ * 优先连运行中的后端（--api > D2STUDIO_API > 默认 8360）；都没有则在
+ * 本进程起一个完整服务（随机端口），MCP 通过本地 HTTP 调它。
+ */
+async function resolveApiBase(cli: Cli): Promise<string> {
+  const candidates = [cli.api, process.env.D2STUDIO_API, `http://127.0.0.1:${DEFAULT_PORT}`]
+    .filter((x): x is string => !!x)
+    .map((s) => s.replace(/\/+$/, ''));
+  const seen = new Set<string>();
+  for (const base of candidates) {
+    if (seen.has(base)) continue;
+    seen.add(base);
+    try {
+      const res = await fetch(base + '/api/health', { signal: AbortSignal.timeout(1500) });
+      if (res.ok) {
+        console.error(`[mcp] 已连接运行中的后端 ${base}`);
+        return base;
+      }
+    } catch { /* 试下一个 */ }
   }
+  console.error('[mcp] 未发现运行中的后端，正在本进程启动完整服务（随机端口）…');
+  const store = await DiagramStore.open(cli.db ?? defaultDbPath());
+  const engine = new D2Engine();
+  const app = await buildApp({ store, engine, version: APP_VERSION });
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  const port = (app.server.address() as any)?.port ?? 0;
+  const base = `http://127.0.0.1:${port}`;
+  console.error(`[mcp] 内部服务已启动 ${base}（数据库：${cli.db ?? defaultDbPath()}）`);
+  return base;
 }
 
 main().catch((err) => {
