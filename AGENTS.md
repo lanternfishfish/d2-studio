@@ -114,7 +114,7 @@ CodeMirror onChange
 
 8. **`file://` 下「blob: + module worker」必定失败**，而 D2 恰好用这个方式启动引擎。
    这就是为什么要有 `server/`——它提供真正的 http origin。
-   不要试图把整个应用做成单个 HTML 文件（评估过，见 README 的说明）。
+   不要试图把整个应用做成单个 HTML 文件（评估过，不可行）。
 
 9. **不要加 `beforeunload` 确认框。** 文档已经自动存 localStorage，不需要；
    而且模态弹窗会挂起渲染进程，让浏览器自动化工具的所有调用超时。

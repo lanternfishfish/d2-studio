@@ -189,17 +189,3 @@ docs/                 文档配图（architecture.d2 是渲染它的 D2 源码�
   `options`（npm 包 README 写错了，实测为准）。
 - **单文件 exe 的前提是零原生依赖**：SQLite 用 `node:sqlite`、PNG 导出放浏览器端，
   服务端只出 SVG——SEA 注入不进去 `.node` 原生模块。
-
-### 为什么不做成单文件 HTML
-
-试过，被否决了。页面可以内联成一个 8.2MB 的 `.html` 双击打开，但 `file://` 下有个死结：
-D2 的浏览器包用 `new Worker(URL.createObjectURL(blob), { type: 'module' })` 启动引擎，
-而「blob: + module worker」在 `file://` 下必然失败（实测 blob+classic、data+classic、
-data+module 都能跑，只有它不行）。打补丁换 `data:` URL 可行，但有三个代价：
-
-1. `data:` URL 有体积上限（实测 0.7MB 通过、2MB 失败），D2 的 worker 源码现在 0.90MB，
-   余量不到一倍，上游稍一变大就静默失效。
-2. 补丁押在 D2 的内部实现上，上游一改就断。
-3. `file://` 下 localStorage 按文件路径隔离，改名或挪位置就丢配置。
-
-而二进制（Rust 版或 Node 版）有真正的 http origin，一行补丁都不需要。
