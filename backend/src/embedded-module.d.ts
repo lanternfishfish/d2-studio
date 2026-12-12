@@ -6,6 +6,10 @@ declare module '*/generated/embedded.js' {
     setupJs: string; // setup.js 源码（base64）
     wasmB64: string; // d2.wasm（base64）
   };
+  export const RESVG: {
+    glue: string; // resvg-wasm 的 index.mjs（base64，纯 JS 无 import）
+    wasmB64: string; // resvg index_bg.wasm（base64）
+  };
   export const DIST: Record<string, string>; // dist/ 下的文件：相对路径 -> base64
   export const META: {
     appVersion: string;

@@ -28,11 +28,13 @@ src/library.js        图库面板：存取后端 SQLite（v0.2）
 src/styles.css        样式（明暗两套 CSS 变量）
 server/               Rust 静态服务器（v0.1 纯离线版，保留作参考）
 backend/              Node 后端（v0.2 主推）：SQLite + REST + MCP + 渲染引擎
-  src/main.ts         CLI：serve（默认）/ mcp 子命令
+  src/main.ts         CLI：serve（默认）/ mcp / render 子命令
   src/api.ts          Fastify：/api/diagrams CRUD、/api/render、导出、静态托管
   src/db.ts           node:sqlite 存储层
   src/d2-engine.ts    主线程跑 @terrastruct/d2 的 Go WASM（串行队列）
-  src/mcp.ts          MCP stdio 服务（@modelcontextprotocol/sdk）
+  src/mcp.ts          MCP stdio 服务（@modelcontextprotocol/sdk，REST 薄客户端）
+  src/render-cli.ts   CLI 渲染子命令：D2 源码 → SVG / PNG
+  src/raster.ts       SVG → PNG 栅格化（@resvg/resvg-wasm，内嵌）
   src/errors.ts       编译错误解析（JSON 数组或纯文本）
   scripts/embed-assets.mjs  把 d2 运行时 + dist/ 打成 base64 资产模块（生成 src/generated/）
   scripts/build-exe.mjs     esbuild + Node SEA → 单文件 exe
@@ -152,7 +154,13 @@ CodeMirror onChange
     `import('node:sqlite')` 加载（这样能把过滤装在加载之前），别改成静态 import。
 
 16. **单文件 exe 的前提是零原生依赖。** 不要引入 better-sqlite3 / resvg-js / sharp 这类
-    `.node` 原生模块（SEA 注入不进去）；PNG 导出只在浏览器前端做，服务端只出 SVG。
+    `.node` 原生模块（SEA 注入不进去）。PNG 栅格化用 **WASM 版**的
+    `@resvg/resvg-wasm`（`src/raster.ts`），它的胶水是纯 JS、wasm 只有 2.4MB，
+    和 d2 引擎一样 base64 内嵌进资产模块。
+
+20. **`render` 子命令的退出码约定**：0 成功、1 编译失败（带 range 的错误打到 stderr）、
+    2 输入为空或缺参数。`main.ts` 里 `render` 在通用参数解析**之前**处理，
+    它的参数集（`-o/--format/--theme...`）和 serve/mcp 不共享，别合并进 parseArgs。
 
 17. **改前端后必须重新 `npm run build` 再 `npm run build:exe`**：`dist/` 会被打进 exe，
     embed-assets.mjs 按内容哈希判断是否重新生成（内容没变会跳过）。

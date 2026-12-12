@@ -1,9 +1,9 @@
 {
   "name": "d2-studio",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
-  "description": "所见即所得的 D2 架构图编辑器：左侧编辑，右侧实时渲染",
+  "description": "鎵€瑙佸嵆鎵€寰楃殑 D2 鏋舵瀯鍥剧紪杈戝櫒锛氬乏渚х紪杈戯紝鍙充晶瀹炴椂娓叉煋",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

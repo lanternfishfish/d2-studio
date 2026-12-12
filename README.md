@@ -131,6 +131,20 @@ curl -X POST http://127.0.0.1:8360/api/diagrams \
 渲染选项沿用「跟随源码」语义：不传 `layout` / `themeID` 就交给源码里的 `vars.d2-config`
 （和前端行为一致）。编译失败返回 `422` + `errors[]`，每条带 `range` 和 `errmsg`。
 
+## 命令行：渲染 D2 → SVG / PNG
+
+不启动服务也能渲染——输入 D2 源码，输出 SVG 或 PNG（适合脚本、CI、AI 工具）：
+
+```bash
+d2studio render 架构.d2                                # 生成 架构.svg
+d2studio render 架构.d2 -o 架构.png --scale 2 --theme 200   # 两倍图 PNG
+echo 'a -> b' | d2studio render --stdout               # SVG 打到 stdout，可接管道
+```
+
+选项：`--layout dagre|elk`、`--theme <id>`、`--dark-theme <id>`、`--sketch`、`--center`、
+`--pad <px>`、`--scale <倍数>`（PNG 放大，默认 1）。不传的选项跟随源码里的
+`vars.d2-config`。编译失败退出码 1，带行号的错误打到 stderr。
+
 ## 功能细节
 
 **编辑**

@@ -8,6 +8,7 @@ import { D2Engine } from './d2-engine.js';
 import { buildApp } from './api.js';
 import { runMcpServer } from './mcp.js';
 import { META } from './generated/embedded.js';
+import { parseRenderArgs, runRender, RENDER_HELP } from './render-cli.js';
 
 const APP_VERSION = META.appVersion;
 const DEFAULT_PORT = 8360;
@@ -23,6 +24,7 @@ const HELP = `D2 Studio —— 所见即所得的 D2 架构图编辑器（后端
 用法:
     d2studio [serve] [-p 端口] [-H 地址] [--db 数据库文件]
     d2studio mcp [--api 后端地址] [--db 数据库文件]
+    d2studio render [输入.d2] [-o 输出] [渲染选项...]   # 输入 D2 DSL，输出 SVG/PNG（见 render --help）
 
 选项:
   -p, --port <端口>  监听端口 [默认: ${DEFAULT_PORT}]（被占用会自动往后找）
@@ -46,6 +48,8 @@ REST 速览:
     d2studio -p 9000           换个端口
     d2studio -H 0.0.0.0        让同一局域网的其他设备也能访问
     d2studio mcp               启动 MCP 服务（背后走 REST；有 serve 就复用，没有就自己起一个）
+    d2studio render 架构.d2 -o 架构.png --theme 200     # 渲染成 PNG
+    echo 'a -> b' | d2studio render --stdout            # 渲染成 SVG 打 stdout
 `;
 
 interface Cli {
@@ -169,7 +173,27 @@ async function serve(cli: Cli, store: DiagramStore, engine: D2Engine) {
 }
 
 async function main() {
-  const cli = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+
+  // render 子命令：参数独立（-o/--format/渲染选项），不进 serve/mcp 的参数解析
+  if (argv[0] === 'render') {
+    let parsed;
+    try {
+      parsed = parseRenderArgs(argv.slice(1));
+    } catch (err) {
+      console.error(`  参数错误：${(err as Error).message}\n`);
+      console.error(RENDER_HELP);
+      process.exit(1);
+    }
+    if (parsed.help) {
+      console.log(RENDER_HELP);
+      process.exit(0);
+    }
+    process.exitCode = await runRender(parsed.opts);
+    return;
+  }
+
+  const cli = parseArgs(argv);
   if (cli.cmd === 'mcp') {
     const apiBase = await resolveApiBase(cli);
     await runMcpServer({ apiBase });

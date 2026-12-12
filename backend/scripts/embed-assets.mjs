@@ -15,6 +15,7 @@ const outFile = join(backend, 'src', 'generated', 'embedded.ts');
 
 const D2_DIR = join(root, 'node_modules', '@terrastruct', 'd2', 'dist', 'node-esm');
 const DIST_DIR = join(root, 'dist');
+const RESVG_DIR = join(backend, 'node_modules', '@resvg', 'resvg-wasm');
 
 function b64(file) {
   return readFileSync(file).toString('base64');
@@ -53,6 +54,14 @@ function build() {
     dist[rel] = b64(file);
   }
 
+  // resvg（SVG → PNG 栅格化）的 WASM 版：胶水是纯 JS（无 import），可以内嵌
+  const resvg = {};
+  for (const key of ['index.mjs', 'index_bg.wasm']) {
+    const file = join(RESVG_DIR, key);
+    if (!existsSync(file)) missing.push(`backend/node_modules/@resvg/resvg-wasm/${key}`);
+    else resvg[key] = b64(file);
+  }
+
   if (missing.length) {
     console.error('[embed-assets] 缺少 D2 引擎文件，请先在仓库根目录 npm install：');
     for (const m of missing) console.error('  ' + m);
@@ -73,16 +82,17 @@ function build() {
     d2Version: JSON.parse(d2Version).version,
     distFiles: Object.keys(dist).length,
   };
-  const payload = JSON.stringify({ runtime: runtimeObj, dist, meta });
+  const payload = JSON.stringify({ runtime: runtimeObj, resvg, dist, meta });
   const sourceHash = hashOf(payload);
 
   const content =
     '// 本文件由 scripts/embed-assets.mjs 自动生成，不要手改。\n' +
-    '// 内容：D2 引擎运行时 + 前端 dist/ 产物（base64 内嵌），供单文件 exe 使用。\n' +
+    '// 内容：D2 引擎运行时 + resvg（SVG→PNG）+ 前端 dist/ 产物（base64 内嵌），供单文件 exe 使用。\n' +
     '// sourceHash: ' +
     sourceHash +
     '\n' +
     `export const D2_RUNTIME = ${JSON.stringify(runtimeObj)};\n` +
+    `export const RESVG = ${JSON.stringify({ glue: resvg['index.mjs'], wasmB64: resvg['index_bg.wasm'] })};\n` +
     `export const DIST = ${JSON.stringify(dist)};\n` +
     `export const META = ${JSON.stringify({ ...meta, sourceHash, generatedAt: new Date().toISOString() })};\n`;
 
