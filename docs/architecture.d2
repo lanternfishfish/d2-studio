@@ -1,0 +1,40 @@
+vars: {
+  d2-config: {
+    theme-id: 103
+    layout-engine: dagre
+  }
+}
+
+人: 你 {
+  shape: person
+}
+
+编辑器: D2 Studio 编辑器 {
+  shape: rectangle
+  CodeMirror 源码
+  实时渲染预览
+}
+
+后端: d2studio 后端 (单文件 exe) {
+  shape: rectangle
+  REST API /api
+  MCP 服务 (stdio)
+  D2 渲染引擎 (WASM)
+}
+
+存储: SQLite 图库 {
+  shape: cylinder
+  source
+  元数据 / 标签
+}
+
+AI: AI 助手 (MCP 客户端) {
+  shape: cloud
+  DSH / Claude / Cursor
+}
+
+人 -> 编辑器: 写 D2 代码
+编辑器 -> 后端: 图库存取 /api/diagrams
+后端 -> 存储: 读写
+AI -> 后端: diagram_create / diagram_render
+后端 -> AI: SVG 渲染 / 编译错误
