@@ -66,6 +66,10 @@ export class DiagramStore {
       CREATE INDEX IF NOT EXISTS idx_diagrams_name ON diagrams(name);
       CREATE INDEX IF NOT EXISTS idx_diagrams_updated ON diagrams(updated_at DESC);
     `);
+    // WAL + busy_timeout：serve 和 mcp 可能是两个进程共用同一个库，
+    // 并发读写（人和 AI 协作）需要它们不互相锁死
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA busy_timeout = 5000;');
     return new DiagramStore(db);
   }
 

@@ -78,6 +78,16 @@ CodeMirror onChange
 它认得三种节点声明：键定义 `x: {...}`、裸声明 `x`、以及**由连线隐式声明** `a -> b`；
 靠属性名表把 `style: {...}` 这类样式块剔除，靠 `shape` 值把 `sql_table` / `class` 的字段剔除。
 
+### 人和 AI 协作（关联 + 自动同步）
+
+前端「图库」打开 / 保存一张图后会「关联」它（关联 id 存 localStorage，刷新页面恢复）：
+
+- 轮询 `GET /api/diagrams/:id`（2.5s）→ source 变了且编辑器没有未推送改动 → 自动载入重渲染；
+  有本地改动时不覆盖，只提醒
+- 编辑器改动 → 防抖 1.2s `PUT` 自动存回图库
+- `db.ts` 开了 `PRAGMA journal_mode = WAL` + `busy_timeout = 5000`，
+  serve 和 mcp 可以是两个进程同时读写同一个库
+
 ### 分发
 
 两个版本：

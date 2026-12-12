@@ -3,9 +3,19 @@
  *
  * 后端不在线时（纯离线模式），图库按钮置灰并提示。
  * API 约定见 backend/src/api.ts（REST /api/diagrams...）。
+ *
+ * 「关联 + 自动同步」：打开或保存一张图后，编辑器与它建立关联——
+ *   · AI（MCP）改了这张图 → 编辑器轮询检测到，自动载入新版本并重新渲染
+ *   · 你在编辑器里改 → 自动存回图库（防抖 1.2s），AI 随时拿到最新源码
+ * 关联 id 存 localStorage，刷新页面后自动恢复。
  */
 
 const $ = (id) => document.getElementById(id);
+
+const LS_LINKED = 'd2studio.linkedId';
+const POLL_MS = 2500; // 检查 AI 更新的间隔
+const PUSH_MS = 1200; // 本地编辑后自动存回图库的防抖
+const WARN_AGAIN_MS = 15000; // 同一条「有新版本未载入」提示的最短间隔
 
 export function initLibrary(api) {
   const state = {
@@ -13,6 +23,11 @@ export function initLibrary(api) {
     items: [],
     query: '',
   };
+
+  // 当前关联的图：{ id, committed（最后一次载入/推送给服务器的源码）, updatedAt, warnedAt }
+  let binding = null;
+  let pollTimer = null;
+  let pushTimer = null;
 
   /* ── 后端探测 ──────────────────────────────────────────── */
   async function probe() {
@@ -30,6 +45,8 @@ export function initLibrary(api) {
       btn.disabled = true;
       btn.title = '图库不可用：后端未运行（命令行跑 `d2studio` 或 `npm run dev:backend`）';
     }
+    if (!state.available) unbind();
+    else updateLinkedChip();
     return state.available;
   }
 
@@ -58,7 +75,9 @@ export function initLibrary(api) {
         const body = await res.json();
         detail = body?.error || JSON.stringify(body?.errors || body).slice(0, 200);
       } catch { /* 忽略 */ }
-      throw new Error(detail || `HTTP ${res.status}`);
+      const err = new Error(detail || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
     }
     if (res.status === 204) return null;
     return res.json();
@@ -69,6 +88,112 @@ export function initLibrary(api) {
     const d = new Date(iso);
     const pad = (n) => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  /* ── 关联 + 自动同步 ───────────────────────────────────── */
+
+  /** 建立关联。source/updatedAt 传 null 表示「先不载入内容」（用于恢复上次关联）。 */
+  function bindDiagram(id, source, updatedAt) {
+    binding = { id, committed: source ?? null, updatedAt: updatedAt ?? null, warnedAt: 0 };
+    try {
+      localStorage.setItem(LS_LINKED, String(id));
+    } catch { /* 忽略 */ }
+    updateLinkedChip();
+    ensurePolling();
+    if (source == null) loadLinkedIntoEditor();
+  }
+
+  function unbind() {
+    binding = null;
+    clearTimeout(pushTimer);
+    try {
+      localStorage.removeItem(LS_LINKED);
+    } catch { /* 忽略 */ }
+    updateLinkedChip();
+  }
+
+  /** 恢复上次关联时，直接把那张图的源码载进编辑器。 */
+  async function loadLinkedIntoEditor() {
+    if (!binding) return;
+    try {
+      const { diagram } = await request(`/api/diagrams/${binding.id}`);
+      binding.committed = diagram.source;
+      binding.updatedAt = diagram.updated_at;
+      api.setSource(diagram.source, diagram.name || `diagram-${diagram.id}`);
+      toast(`已自动打开上次关联的图 #${binding.id}`, 'ok');
+    } catch (err) {
+      if (err.status === 404) {
+        unbind();
+        toast('上次关联的图已被删除', 'error');
+      }
+    }
+  }
+
+  function updateLinkedChip() {
+    const chip = $('chip-linked');
+    if (binding && state.available) {
+      chip.textContent = `已关联 #${binding.id} · 自动同步`;
+      chip.removeAttribute('hidden');
+      chip.title = 'AI（MCP）更新此图时自动载入；你在编辑器里的改动也会自动存回图库。点这里取消关联';
+    } else {
+      chip.setAttribute('hidden', '');
+    }
+  }
+
+  function ensurePolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(pollBinding, POLL_MS);
+  }
+
+  /** 轮询：AI（或别的进程）改了关联图就同步进编辑器。 */
+  async function pollBinding() {
+    if (!binding || !state.available || binding.committed === null) return;
+    try {
+      const { diagram } = await request(`/api/diagrams/${binding.id}`);
+      if (diagram.source !== binding.committed) {
+        const doc = api.getSource();
+        if (doc === binding.committed) {
+          // 编辑器里没有未推送的改动 → 直接载入新版本
+          binding.committed = diagram.source;
+          binding.updatedAt = diagram.updated_at;
+          api.setSource(diagram.source, diagram.name || `diagram-${diagram.id}`);
+          toast(`图 #${binding.id} 有新版本（AI 更新），已自动载入`, 'ok');
+        } else {
+          // 用户正在改，不覆盖；提醒一次（限制频率）
+          const now = Date.now();
+          if (now - binding.warnedAt > WARN_AGAIN_MS) {
+            binding.warnedAt = now;
+            toast(`图 #${binding.id} 有新版本（AI 更新），当前有本地改动未载入`, '');
+          }
+        }
+      }
+    } catch (err) {
+      if (err.status === 404) {
+        unbind();
+        toast('关联的图已被删除，已取消自动同步', 'error');
+      }
+    }
+  }
+
+  /** 编辑器内容变化（main.js 的 onChange 里调用）→ 防抖自动存回图库。 */
+  function onLocalEdit() {
+    if (!binding || !state.available || binding.committed === null) return;
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(pushCurrent, PUSH_MS);
+  }
+
+  async function pushCurrent() {
+    if (!binding || !state.available || binding.committed === null) return;
+    const doc = api.getSource();
+    if (doc === binding.committed) return;
+    try {
+      const { diagram } = await request(`/api/diagrams/${binding.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ source: doc }),
+      });
+      binding.committed = diagram.source;
+      binding.updatedAt = diagram.updated_at;
+    } catch { /* 后端暂时不可用就不自动存，下次再试 */ }
   }
 
   /* ── 抽屉开关 ──────────────────────────────────────────── */
@@ -130,6 +255,7 @@ export function initLibrary(api) {
   function renderItem(d) {
     const li = document.createElement('li');
     li.className = 'library-item';
+    if (binding && d.id === binding.id) li.classList.add('linked');
 
     const main = document.createElement('div');
     main.className = 'library-item-main';
@@ -137,6 +263,7 @@ export function initLibrary(api) {
     const title = document.createElement('div');
     title.className = 'library-item-title';
     title.textContent = d.name || `#${d.id}`;
+    if (binding && d.id === binding.id) title.textContent += ' · 已关联';
 
     const meta = document.createElement('div');
     meta.className = 'library-item-meta';
@@ -180,11 +307,23 @@ export function initLibrary(api) {
     if (tagsText === null) return;
     const tags = tagsText.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
     try {
-      const { diagram } = await request('/api/diagrams', {
-        method: 'POST',
-        body: JSON.stringify({ name: name.trim() || undefined, tags, source }),
-      });
-      toast(`已存入图库：#${diagram.id} ${diagram.name}`, 'ok');
+      if (binding) {
+        // 已关联 → 更新到同一张图
+        const { diagram } = await request(`/api/diagrams/${binding.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ name: name.trim(), tags, source }),
+        });
+        binding.committed = diagram.source;
+        binding.updatedAt = diagram.updated_at;
+        toast(`已更新图 #${diagram.id} ${diagram.name}`, 'ok');
+      } else {
+        const { diagram } = await request('/api/diagrams', {
+          method: 'POST',
+          body: JSON.stringify({ name: name.trim() || undefined, tags, source }),
+        });
+        bindDiagram(diagram.id, diagram.source, diagram.updated_at);
+        toast(`已存入图库 #${diagram.id} ${diagram.name}，并已关联（AI 可改这张图）`, 'ok');
+      }
       refresh();
     } catch (err) {
       toast('保存失败：' + err.message, 'error');
@@ -195,8 +334,9 @@ export function initLibrary(api) {
     try {
       const { diagram } = await request(`/api/diagrams/${d.id}`);
       api.setSource(diagram.source, diagram.name || `diagram-${diagram.id}`);
+      bindDiagram(diagram.id, diagram.source, diagram.updated_at);
       close();
-      toast(`已打开 #${diagram.id} ${diagram.name}`, 'ok');
+      toast(`已打开 #${diagram.id} ${diagram.name}，已关联（AI 可改这张图）`, 'ok');
     } catch (err) {
       toast('打开失败：' + err.message, 'error');
     }
@@ -206,6 +346,7 @@ export function initLibrary(api) {
     if (!confirm(`确定删除「${d.name}」？删除后不可恢复。`)) return;
     try {
       await request(`/api/diagrams/${d.id}`, { method: 'DELETE' });
+      if (binding && binding.id === d.id) unbind();
       toast(`已删除 #${d.id} ${d.name}`);
       refresh();
     } catch (err) {
@@ -228,6 +369,11 @@ export function initLibrary(api) {
   $('btn-library-close').addEventListener('click', close);
   $('library-backdrop').addEventListener('click', close);
   $('btn-library-save').addEventListener('click', saveCurrent);
+  $('chip-linked').addEventListener('click', () => {
+    if (!binding) return;
+    unbind();
+    toast('已取消自动同步');
+  });
   $('library-search').addEventListener('input', (e) => {
     state.query = e.target.value;
     render();
@@ -237,6 +383,18 @@ export function initLibrary(api) {
   });
 
   probe().then((ok) => {
-    if (ok) toast('已连接后端，图库可用', 'ok');
+    if (ok) {
+      toast('已连接后端，图库可用', 'ok');
+      const linked = (() => {
+        try {
+          return Number(localStorage.getItem(LS_LINKED) || '');
+        } catch {
+          return 0;
+        }
+      })();
+      if (Number.isInteger(linked) && linked > 0) bindDiagram(linked, null, null);
+    }
   });
+
+  return { bindDiagram, unbind, onLocalEdit };
 }

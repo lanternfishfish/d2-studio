@@ -859,3 +859,19 @@ body {
   color: var(--text-faint);
   font-size: 12px;
 }
+
+/* ── 关联状态 ────────────────────────────────────────────── */
+
+.chip.clickable {
+  cursor: pointer;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chip.clickable:hover {
+  background: var(--accent-soft);
+}
+
+.library-item.linked {
+  background: var(--accent-soft);
+}

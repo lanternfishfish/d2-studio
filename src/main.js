@@ -347,6 +347,7 @@ function init() {
   const stored = localStorage.getItem(LS_DOC);
   const initial = stored != null && stored.trim() ? stored : DEFAULT_SOURCE;
   app.hasRenderedOnce = false;
+  let library = null; // 图库模块（init 末尾才就绪），编辑器回调里通过它联动
 
   app.editor = createEditor({
     parent: $('editor-host'),
@@ -358,6 +359,8 @@ function init() {
       markDirty(true);
       refreshIndex();
       scheduleRender();
+      // 关联了图库里的图 → 防抖自动存回，AI（MCP）随时能拿到最新源码
+      library?.onLocalEdit();
     },
     onCursor: (pos) => {
       app.lastCursor = pos;
@@ -399,6 +402,7 @@ function init() {
   exSel.addEventListener('change', () => {
     const ex = EXAMPLES.find((x) => x.id === exSel.value);
     if (!ex) return;
+    library?.unbind();
     app.editor.setDoc(ex.source);
     markDirty(true);
     refreshIndex();
@@ -455,6 +459,7 @@ function init() {
 
   /* 文件操作 */
   $('btn-new').addEventListener('click', () => {
+    library?.unbind();
     app.editor.setDoc(DEFAULT_SOURCE);
     app.fileName = 'diagram.d2';
     markDirty(true);
@@ -470,6 +475,7 @@ function init() {
     e.target.value = '';
     if (!file) return;
     const text = await file.text();
+    library?.unbind();
     app.editor.setDoc(text);
     app.fileName = file.name;
     markDirty(false);
@@ -533,7 +539,7 @@ function init() {
   window.__d2studio = app; // 调试用
 
   /* 图库：把图存到后端（SQLite / REST / MCP 同一份数据） */
-  initLibrary({
+  library = initLibrary({
     getSource: () => app.editor.getDoc(),
     setSource: (text, name) => {
       app.editor.setDoc(text);
