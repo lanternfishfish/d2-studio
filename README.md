@@ -219,6 +219,17 @@ npm run build:exe          # 后端打成单文件 exe → backend/build/d2studi
 esbuild 打成单 bundle → Node SEA + postject 注入。改完前端记得先 `npm run build` 再
 `npm run build:exe`。
 
+## 测试
+
+```bash
+cd backend
+npm test            # 后端：REST + MCP + CLI 共 78 项断言（独立临时库 + 随机端口）
+npm run test:e2e    # 前端：Playwright 真实浏览器 8 条用例（新建/打开/重命名/删除/
+                    #        深链接/自动保存/快捷键/离线降级）
+```
+
+E2E 用系统 Chrome（`channel: 'chrome'`），自动起一个后端实例，不需要手动准备环境。
+
 **历史版本**：v0.1 的 `server/`（Rust）是一个纯离线静态服务版（约 8.7MB 的
 `d2studio.exe`，`npm run binary` 构建），保留作参考；当前主推 `backend/`（Node）。
 

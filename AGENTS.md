@@ -201,14 +201,17 @@ __d2studio.resolvedThemeID                    // 实际生效的主题
 
 ```bash
 cd backend
-npm test                        # 自动化测试：REST + MCP + CLI 共 78 项断言（改后端必跑）
+npm test                        # 后端：REST + MCP + CLI 共 78 项断言（改后端必跑）
+npm run test:e2e                # 前端：Playwright 真实浏览器 8 条用例（改前端必跑）
 node scripts/smoke-test.mjs     # 起 MCP 子进程，把 8 个工具全调一遍（按文件名）
 node scripts/smoke-exe-mcp.mjs  # 对 build/d2studio.exe 做同样的 MCP 冒烟
 ```
 
 测试套件在 `backend/tests/`：REST（CRUD/渲染/导出/深链接/容错）、MCP（8 工具）、
 CLI（list/export/render 退出码）。每个套件独立临时库 + 随机端口。
-**改过后端接口后，先 `npm test` 全绿再提交。**
+E2E 在 `backend/tests/e2e/`：Playwright 用系统 Chrome（`channel: 'chrome'`），
+webServer 自动起后端；输入源码一律走 `window.__d2studio.editor.setDoc`（坑 9）。
+**改后端接口先 `npm test`，改前端先 `npm run test:e2e`，全绿再提交。**
 
 REST 快速自检：`GET /api/health`、`POST /api/render`、`GET /api/diagrams/{名字}/export.svg`。
 

@@ -44,10 +44,12 @@ export function initLibrary(api) {
     if (state.available) {
       foot.textContent = '';
       foot.classList.remove('offline');
+      $('btn-file-new').disabled = false;
       refresh();
     } else {
       foot.textContent = '后端未运行：新建/保存不可用，Ctrl+S 会下载 .d2';
       foot.classList.add('offline');
+      $('btn-file-new').disabled = true;
       unbind();
     }
     return state.available;
