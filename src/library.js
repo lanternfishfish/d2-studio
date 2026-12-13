@@ -93,7 +93,18 @@ export function initLibrary(api) {
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  /* ── URL hash（可分享 / 刷新恢复） ─────────────────────── */
+  /* ── URL 深链接（可分享 / 刷新恢复） ───────────────────── */
+  // 支持两种入口：/d/{文件名}（路径，好看、可读）和 #/{文件名}（hash，免后端路由）
+
+  function pathDeepLink() {
+    const m = /^\/d\/([^/]+)\/?$/.exec(location.pathname);
+    if (!m) return null;
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return null;
+    }
+  }
 
   function hashName() {
     const m = /^#\/(.+)$/.exec(location.hash || '');
@@ -105,12 +116,18 @@ export function initLibrary(api) {
     }
   }
 
+  /** 统一规范成 #/名字 形式（打开文件后 URL 归一，两种入口都能用）。 */
   function setHash(name) {
     const next = name ? `#/${encodeURIComponent(name)}` : '';
-    if (location.hash === next) return;
+    if (location.hash === next && location.pathname === '/') return;
     try {
-      history.replaceState(null, '', location.pathname + location.search + next);
+      history.replaceState(null, '', `${location.origin}/${next}`);
     } catch { /* 忽略 */ }
+  }
+
+  /** 人可直接分享的编辑器深链接。 */
+  function editorUrl(name) {
+    return `${location.origin}/d/${encodeURIComponent(name)}`;
   }
 
   /* ── 关联 + 自动同步 ───────────────────────────────────── */
@@ -322,6 +339,10 @@ export function initLibrary(api) {
         e.stopPropagation();
         renameItem(d);
       }),
+      actionBtn('⧉', '复制编辑链接（打开即载入这张图）', (e) => {
+        e.stopPropagation();
+        copyEditorLink(d);
+      }),
       actionBtn('↗', '复制导出链接', (e) => {
         e.stopPropagation();
         copyExport(d);
@@ -523,6 +544,16 @@ export function initLibrary(api) {
     }
   }
 
+  async function copyEditorLink(d) {
+    const url = editorUrl(d.name);
+    try {
+      await navigator.clipboard.writeText(url);
+      toast(`编辑链接已复制：${url}`, 'ok');
+    } catch {
+      toast('浏览器拒绝了剪贴板访问', 'error');
+    }
+  }
+
   /* ── 事件 ──────────────────────────────────────────────── */
   $('btn-file-new').addEventListener('click', () => newFile());
   $('btn-panel-collapse').addEventListener('click', () => applyPanel(true));
@@ -544,8 +575,6 @@ export function initLibrary(api) {
 
   probe().then((ok) => {
     if (!ok) return;
-    // 优先用 URL hash（可分享的深链接），否则用上次打开的文件名
-    const fromHash = hashName();
     const stored = (() => {
       try {
         return localStorage.getItem(LS_LINKED) || '';
@@ -553,7 +582,8 @@ export function initLibrary(api) {
         return '';
       }
     })();
-    const target = fromHash || stored;
+    // 深链接优先：/d/{名字} > #/{名字} > 上次打开的文件
+    const target = pathDeepLink() || hashName() || stored;
     if (target) bindFile(target, null, 0);
   });
 

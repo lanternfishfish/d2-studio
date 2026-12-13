@@ -169,7 +169,8 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
       },
       {
         name: 'diagram_export',
-        description: '生成一个人类可以直接在浏览器打开的渲染链接（SVG 或 PNG）。',
+        description:
+          '生成分享链接：url 是渲染图（SVG/PNG，浏览器直接打开）；editorUrl 是编辑器深链接（打开即载入这张图，可发给用户配合协作）。',
         inputSchema: {
           type: 'object',
           properties: {
@@ -265,8 +266,10 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
             if (args?.[key] !== undefined && args[key] !== null && args[key] !== '') q.set(key, String(args[key]));
           }
           const qs = q.toString();
-          const url = `${apiBase}/api/diagrams/${enc(n)}/export.${format}${qs ? '?' + qs : ''}`;
-          return text({ url });
+          const imageUrl = `${apiBase}/api/diagrams/${enc(n)}/export.${format}${qs ? '?' + qs : ''}`;
+          // editorUrl：在浏览器里打开编辑器并直接载入这张图（人机协作时直接发给用户）
+          const editorUrl = `${apiBase}/d/${enc(n)}`;
+          return text({ url: imageUrl, editorUrl });
         }
         default:
           throw new McpError(ErrorCode.MethodNotFound, `未知工具：${name}`);

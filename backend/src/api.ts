@@ -211,6 +211,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     app.get('/', async (_req, reply) => sendAsset(reply, 'index.html'));
     app.get('/index.html', async (_req, reply) => sendAsset(reply, 'index.html'));
     app.get('/favicon.ico', async (_req, reply) => sendAsset(reply, 'favicon.ico'));
+    // 深链接：/d/{文件名} → 打开编辑器并直接载入这张图（前端解析路径）
+    app.get('/d/:name', async (_req, reply) => sendAsset(reply, 'index.html'));
     app.get('/assets/*', async (req, reply) => {
       const file = (req.params as any)['*'] as string;
       return sendAsset(reply, `assets/${file}`);
