@@ -16,7 +16,7 @@ v0.1 的 Rust 版（`server/`，纯离线静态服务）保留作参考。
 ## 目录
 
 ```
-index.html            页面骨架（顶栏 / 编辑器容器 / 预览容器 / 状态栏 / 图库抽屉）
+index.html            页面骨架（顶栏 / 文件面板 / 编辑器 / 预览 / 状态栏）
 src/main.js           应用装配：渲染管线、文件操作、导出、快捷键、分栏
 src/editor.js         CodeMirror 6：语法高亮、补全、错误行标注
 src/d2-lang.js        D2 的 stream 语法模式 + 属性名/形状名表
@@ -24,7 +24,7 @@ src/source-index.js   从源码扫出节点 id 与行号区间（双向联动靠
 src/viewer.js         预览：平移缩放、图元命中、选中框
 src/examples.js       内置示例
 src/themes.js         D2 主题表
-src/library.js        图库面板：存取后端 SQLite（v0.2）
+src/library.js        文件面板：图库以文件系统方式存取后端 SQLite（v0.2）
 src/styles.css        样式（明暗两套 CSS 变量）
 server/               Rust 静态服务器（v0.1 纯离线版，保留作参考）
 backend/              Node 后端（v0.2 主推）：SQLite + REST + MCP + 渲染引擎
@@ -80,13 +80,14 @@ CodeMirror onChange
 它认得三种节点声明：键定义 `x: {...}`、裸声明 `x`、以及**由连线隐式声明** `a -> b`；
 靠属性名表把 `style: {...}` 这类样式块剔除，靠 `shape` 值把 `sql_table` / `class` 的字段剔除。
 
-### 人和 AI 协作（关联 + 自动同步）
+### 人和 AI 协作（文件关联 + 自动同步）
 
-前端「图库」打开 / 保存一张图后会「关联」它（关联 id 存 localStorage，刷新页面恢复）：
+前端「文件面板」打开 / 新建一个文件后会「关联」它（关联 id 存 localStorage，刷新页面恢复）：
 
 - 轮询 `GET /api/diagrams/:id`（2.5s）→ source 变了且编辑器没有未推送改动 → 自动载入重渲染；
   有本地改动时不覆盖，只提醒
-- 编辑器改动 → 防抖 1.2s `PUT` 自动存回图库
+- 编辑器改动 → 防抖 1.2s `PUT` 自动保存；切换文件前 `flushPending()` 先刷盘
+- 顶栏「保存」= 写回当前文件（没打开文件则新建）；「.d2」按钮才是下载文件（导出语义）
 - `db.ts` 开了 `PRAGMA journal_mode = WAL` + `busy_timeout = 5000`，
   serve 和 mcp 可以是两个进程同时读写同一个库
 

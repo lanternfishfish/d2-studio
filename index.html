@@ -16,15 +16,14 @@
         </div>
 
         <div class="tgroup" role="group" aria-label="文件">
-          <button class="btn" id="btn-new" title="新建 (Ctrl+N)">新建</button>
-          <button class="btn" id="btn-open" title="打开 .d2 文件 (Ctrl+O)">打开</button>
-          <button class="btn" id="btn-save" title="保存为 .d2 文件 (Ctrl+S)">保存</button>
+          <button class="btn" id="btn-new" title="新建文件 (Ctrl+N)">新建</button>
+          <button class="btn" id="btn-open" title="在文件面板里打开 (Ctrl+O)">打开</button>
+          <button class="btn" id="btn-save" title="保存到图库 (Ctrl+S)">保存</button>
           <span class="tsep"></span>
           <button class="btn" id="btn-svg" title="导出 SVG (Ctrl+Shift+S)">SVG</button>
           <button class="btn" id="btn-png" title="导出 PNG (2x)">PNG</button>
           <button class="btn" id="btn-copy" title="复制 SVG 源码">复制</button>
-          <span class="tsep"></span>
-          <button class="btn" id="btn-library" title="图库（存到后端 SQLite）">图库</button>
+          <button class="btn" id="btn-download-d2" title="下载当前内容为 .d2 文件">.d2</button>
           <input type="file" id="file-input" accept=".d2,.txt,text/plain" hidden />
         </div>
 
@@ -62,11 +61,27 @@
 
       <!-- ── 主工作区 ───────────────────────────────────────── -->
       <main class="workspace" id="workspace">
-        <!-- 左：源码 -->
+        <!-- 左：文件面板（图库 = 文件系统） -->
+        <aside class="file-panel" id="file-panel">
+          <div class="file-panel-head">
+            <span class="pane-title">文件</span>
+            <div class="spacer"></div>
+            <button class="icon-btn" id="btn-panel-collapse" title="收起文件面板">«</button>
+          </div>
+          <div class="file-panel-toolbar">
+            <input class="input" id="file-search" placeholder="搜索文件名 / 标签…" />
+            <button class="btn btn-sm primary" id="btn-file-new" title="新建文件">＋ 新建</button>
+          </div>
+          <ul class="library-list" id="file-list"></ul>
+          <div class="file-panel-foot" id="file-panel-foot"></div>
+        </aside>
+
+        <!-- 中：源码 -->
         <section class="pane pane-editor" id="pane-editor">
           <div class="pane-head">
             <span class="pane-title">源代码</span>
-            <span class="chip" id="chip-dirty" hidden title="已自动存到浏览器本地；这里指还没导出成 .d2 文件">未导出</span>
+            <span class="doc-name" id="doc-name" title="当前文件">未命名</span>
+            <span class="chip" id="chip-dirty" hidden title="内容还没写进图库">未保存</span>
             <span class="chip chip-muted clickable" id="chip-linked" hidden></span>
             <div class="spacer"></div>
             <label class="field compact">
@@ -119,22 +134,6 @@
           </div>
         </section>
       </main>
-
-      <!-- ── 图库抽屉（后端在线时可用） ────────────────────── -->
-      <div class="drawer-backdrop" id="library-backdrop" hidden></div>
-      <aside class="drawer" id="library" hidden aria-label="图库">
-        <div class="drawer-head">
-          <span class="pane-title">图库</span>
-          <div class="spacer"></div>
-          <button class="icon-btn" id="btn-library-close" title="关闭 (Esc)">✕</button>
-        </div>
-        <div class="library-toolbar">
-          <input class="input" id="library-search" placeholder="搜索名称 / 标签…" />
-          <button class="btn" id="btn-library-save" title="把当前源码存进图库">＋ 保存当前</button>
-        </div>
-        <ul class="library-list" id="library-list"></ul>
-        <p class="library-hint" id="library-hint"></p>
-      </aside>
 
       <!-- ── 状态栏 ─────────────────────────────────────────── -->
       <footer class="statusbar">

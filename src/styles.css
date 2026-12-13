@@ -709,51 +709,42 @@ body {
   }
 }
 
-/* ── 图库抽屉 ────────────────────────────────────────────── */
+/* ── 文件面板（图库 = 文件系统） ────────────────────────── */
 
-.drawer-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  z-index: 40;
-}
-
-.drawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(420px, 88vw);
+.file-panel {
+  flex: 0 0 260px;
+  min-width: 0;
   background: var(--panel);
-  border-left: 1px solid var(--border);
-  box-shadow: var(--shadow);
-  z-index: 41;
+  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
-.drawer[hidden] {
+.file-panel.collapsed {
   display: none;
 }
 
-.drawer-head {
+.file-panel-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border-soft);
 }
 
-.library-toolbar {
+.file-panel-toolbar {
   display: flex;
-  gap: 8px;
-  padding: 10px 14px;
+  gap: 6px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border-soft);
 }
 
-.library-toolbar .input {
+.file-panel-toolbar .input {
   flex: 1;
   min-width: 0;
+  font-size: 12px;
+  padding: 4px 8px;
 }
 
 .input {
@@ -770,58 +761,6 @@ body {
   border-color: var(--accent);
 }
 
-.library-list {
-  flex: 1;
-  overflow: auto;
-  margin: 0;
-  padding: 8px;
-  list-style: none;
-}
-
-.library-list.loading {
-  opacity: 0.6;
-}
-
-.library-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 10px;
-  border-radius: var(--radius-sm);
-}
-
-.library-item:hover {
-  background: var(--accent-soft);
-}
-
-.library-item-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.library-item-title {
-  font-size: 13px;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.library-item-meta {
-  font-size: 11px;
-  color: var(--text-faint);
-  margin-top: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.library-item-actions {
-  display: flex;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
 .btn-sm {
   padding: 2px 8px;
   font-size: 12px;
@@ -836,14 +775,12 @@ body {
   color: var(--text);
 }
 
-.btn-sm.danger {
-  border-color: transparent;
-  color: var(--danger);
-}
-
-.btn-sm.danger:hover {
-  background: var(--danger-soft);
-  border-color: var(--danger);
+.library-list {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 6px 8px 8px;
+  list-style: none;
 }
 
 .library-empty {
@@ -853,10 +790,85 @@ body {
   font-size: 12px;
 }
 
-.library-hint {
-  margin: 0;
-  padding: 8px 14px 12px;
+.file-panel-foot {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-soft);
   color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.file-panel-foot.offline {
+  color: var(--danger);
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+
+.file-row:hover {
+  background: var(--accent-soft);
+}
+
+.file-row.current {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+.file-icon {
+  color: var(--text-faint);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.file-row.current .file-icon {
+  color: var(--accent);
+}
+
+.file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.file-name {
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-meta {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-actions {
+  display: none;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.file-row:hover .file-actions,
+.file-row.current .file-actions {
+  display: inline-flex;
+}
+
+.file-action {
+  width: 22px;
+  height: 22px;
   font-size: 12px;
 }
 
@@ -872,6 +884,21 @@ body {
   background: var(--accent-soft);
 }
 
-.library-item.linked {
-  background: var(--accent-soft);
+.doc-name {
+  font-size: 12px;
+  color: var(--text-dim);
+  max-width: 180px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 窄屏：文件面板叠在最上面 */
+@media (max-width: 860px) {
+  .file-panel {
+    flex: 0 0 auto;
+    max-height: 32vh;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
 }

@@ -399,10 +399,12 @@ function init() {
     opt.textContent = ex.name;
     exSel.appendChild(opt);
   }
-  exSel.addEventListener('change', () => {
+  exSel.addEventListener('change', async () => {
     const ex = EXAMPLES.find((x) => x.id === exSel.value);
     if (!ex) return;
+    await library?.flushPending();
     library?.unbind();
+    $('doc-name').textContent = `示例·${ex.name}`;
     app.editor.setDoc(ex.source);
     markDirty(true);
     refreshIndex();
@@ -457,39 +459,47 @@ function init() {
     btn.addEventListener('click', () => applyAppTheme(btn.dataset.apptheme === 'dark'));
   }
 
-  /* 文件操作 */
+  /* 文件操作（文件系统语义：新建/打开/保存都对着图库文件） */
   $('btn-new').addEventListener('click', () => {
-    library?.unbind();
-    app.editor.setDoc(DEFAULT_SOURCE);
-    app.fileName = 'diagram.d2';
-    markDirty(true);
-    refreshIndex();
-    renderNow();
-    app.viewer.autoFit = true;
-    app.viewer.fit();
+    if (library?.isOnline()) {
+      library.newFile();
+    } else {
+      // 离线：本地新建空白文档
+      library?.unbind();
+      app.editor.setDoc(DEFAULT_SOURCE);
+      app.fileName = 'diagram.d2';
+      markDirty(false);
+      refreshIndex();
+      renderNow();
+      app.viewer.autoFit = true;
+      toast('后端未运行：已新建本地空白文档', '');
+    }
   });
 
-  $('btn-open').addEventListener('click', () => $('file-input').click());
+  $('btn-open').addEventListener('click', () => {
+    if (library?.isOnline()) library.focusPanel();
+    else $('file-input').click();
+  });
   $('file-input').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     const text = await file.text();
+    await library?.flushPending();
     library?.unbind();
     app.editor.setDoc(text);
     app.fileName = file.name;
+    $('doc-name').textContent = file.name.replace(/\.d2$/i, '');
     markDirty(false);
     refreshIndex();
     renderNow();
     app.viewer.autoFit = true;
-    toast(`已打开 ${file.name}`, 'ok');
+    toast(`已打开本地文件 ${file.name}`, 'ok');
   });
 
-  $('btn-save').addEventListener('click', () => {
-    download(app.fileName, app.editor.getDoc(), 'text/plain;charset=utf-8');
-    markDirty(false);
-    toast(`已保存 ${app.fileName}`, 'ok');
-  });
+  $('btn-save').addEventListener('click', () => library?.saveCurrent());
+
+  $('btn-download-d2').addEventListener('click', () => downloadD2());
 
   $('btn-svg').addEventListener('click', exportSVG);
   $('btn-png').addEventListener('click', exportPNG);
@@ -538,17 +548,26 @@ function init() {
 
   window.__d2studio = app; // 调试用
 
-  /* 图库：把图存到后端（SQLite / REST / MCP 同一份数据） */
+  /* 文件面板：图库以「文件系统」呈现（SQLite / REST / MCP 同一份数据） */
   library = initLibrary({
     getSource: () => app.editor.getDoc(),
     setSource: (text, name) => {
       app.editor.setDoc(text);
       app.fileName = (name || 'diagram') + '.d2';
+      $('doc-name').textContent = name || '未命名';
       markDirty(false);
       refreshIndex();
       renderNow();
       app.viewer.autoFit = true;
     },
+    onFileName: (name) => {
+      if (name) {
+        app.fileName = name + '.d2';
+        $('doc-name').textContent = name;
+      }
+    },
+    markDirty,
+    downloadD2,
   });
 
   // 文档本来就会自动存进 localStorage，关页面时不必再弹「未保存」确认框
@@ -559,6 +578,12 @@ function markDirty(dirty) {
   const chip = $('chip-dirty');
   if (dirty) chip.removeAttribute('hidden');
   else chip.setAttribute('hidden', '');
+}
+
+/** 下载当前内容为 .d2 文件。这是「导出」动作；保存默认写回图库。 */
+function downloadD2() {
+  download(app.fileName, app.editor.getDoc(), 'text/plain;charset=utf-8');
+  toast(`已下载 ${app.fileName}`, 'ok');
 }
 
 /* ── 导出 ───────────────────────────────────────────────── */
@@ -679,6 +704,11 @@ function initShortcuts() {
     if (mod && !e.shiftKey && e.key.toLowerCase() === 's') {
       e.preventDefault();
       $('btn-save').click();
+      return;
+    }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      $('btn-new').click();
       return;
     }
     if (mod && e.shiftKey && e.key.toLowerCase() === 's') {
