@@ -44,6 +44,16 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   const { store, engine, version } = opts;
   const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
 
+  // 兼容「空 body + Content-Type: application/json」的请求（DELETE 常见）：
+  // Fastify 默认会 400（FST_ERR_CTP_EMPTY_JSON_BODY），这里让空 body 解析成 {}
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+    try {
+      done(null, body && (body as string).trim() ? JSON.parse(body as string) : {});
+    } catch (err) {
+      (done as any)(err);
+    }
+  });
+
   // ── 跨域 + 预检 ───────────────────────────────────────────
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('Access-Control-Allow-Origin', '*');

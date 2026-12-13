@@ -68,10 +68,10 @@ export function initLibrary(api) {
   }
 
   async function request(path, options) {
-    const res = await fetch(path, {
-      headers: { 'Content-Type': 'application/json' },
-      ...options,
-    });
+    // 只在有 body 时才带 Content-Type（DELETE 这类空 body 请求带上会触发 400）
+    const headers = {};
+    if (options?.body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(path, { headers, ...options });
     if (!res.ok) {
       let detail = '';
       try {

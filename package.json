@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "dev:backend": "npm --prefix backend run dev",
     "build:exe": "npm --prefix backend run build-exe",
+    "test:backend": "npm --prefix backend test",
     "binary": "npm run build && cargo build --release --manifest-path server/Cargo.toml",
     "binary:run": "cargo run --release --manifest-path server/Cargo.toml --"
   },

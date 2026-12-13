@@ -201,9 +201,14 @@ __d2studio.resolvedThemeID                    // 实际生效的主题
 
 ```bash
 cd backend
-node scripts/smoke-test.mjs        # 起 MCP 子进程，把 8 个工具全调一遍（按文件名）
-node scripts/smoke-exe-mcp.mjs     # 对 build/d2studio.exe 做同样的 MCP 冒烟
+npm test                        # 自动化测试：REST + MCP + CLI 共 78 项断言（改后端必跑）
+node scripts/smoke-test.mjs     # 起 MCP 子进程，把 8 个工具全调一遍（按文件名）
+node scripts/smoke-exe-mcp.mjs  # 对 build/d2studio.exe 做同样的 MCP 冒烟
 ```
+
+测试套件在 `backend/tests/`：REST（CRUD/渲染/导出/深链接/容错）、MCP（8 工具）、
+CLI（list/export/render 退出码）。每个套件独立临时库 + 随机端口。
+**改过后端接口后，先 `npm test` 全绿再提交。**
 
 REST 快速自检：`GET /api/health`、`POST /api/render`、`GET /api/diagrams/{名字}/export.svg`。
 
