@@ -93,6 +93,79 @@ export function initLibrary(api) {
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
+  /* ── 应用内模态框（代替 prompt/confirm：iframe 沙箱里原生弹窗会被拦） ── */
+
+  function modal({ title, message, input, okText = '确定', danger = false }) {
+    return new Promise((resolve) => {
+      const backdrop = document.createElement('div');
+      backdrop.className = 'modal-backdrop';
+      const box = document.createElement('div');
+      box.className = 'modal';
+      box.setAttribute('role', 'dialog');
+
+      const t = document.createElement('div');
+      t.className = 'modal-title';
+      t.textContent = title;
+
+      const body = document.createElement('div');
+      body.className = 'modal-body';
+      if (message) body.textContent = message;
+
+      let inputEl = null;
+      if (input) {
+        inputEl = document.createElement('input');
+        inputEl.className = 'input modal-input';
+        inputEl.value = input.value ?? '';
+        inputEl.placeholder = input.placeholder ?? '';
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'modal-actions';
+      const cancel = document.createElement('button');
+      cancel.className = 'btn';
+      cancel.textContent = '取消';
+      const ok = document.createElement('button');
+      ok.className = 'btn' + (danger ? ' danger' : ' primary');
+      ok.textContent = okText;
+
+      actions.append(cancel, ok);
+      box.append(t);
+      if (message) box.append(body);
+      if (inputEl) box.append(inputEl);
+      box.append(actions);
+      backdrop.append(box);
+      document.body.appendChild(backdrop);
+
+      const done = (value) => {
+        backdrop.remove();
+        resolve(value);
+      };
+      cancel.addEventListener('click', () => done(null));
+      ok.addEventListener('click', () => done(inputEl ? inputEl.value : true));
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) done(inputEl ? null : false);
+      });
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.select();
+        inputEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') done(inputEl.value);
+          if (e.key === 'Escape') done(null);
+        });
+      } else {
+        ok.focus();
+        ok.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') done(false);
+        });
+      }
+    });
+  }
+
+  const modalInput = (title, value, placeholder) =>
+    modal({ title, input: { value, placeholder }, okText: '确定' }).then((v) => (typeof v === 'string' ? v : null));
+  const modalConfirm = (message, okText = '确定') =>
+    modal({ title: '确认', message, okText, danger: true }).then((v) => v === true);
+
   /* ── URL 深链接（可分享 / 刷新恢复） ───────────────────── */
   // 支持两种入口：/d/{文件名}（路径，好看、可读）和 #/{文件名}（hash，免后端路由）
 
@@ -375,7 +448,7 @@ export function initLibrary(api) {
       return false;
     }
     await flushPending();
-    const name = prompt('新建文件名：', '未命名图');
+    const name = await modalInput('新建文件', '未命名图');
     if (name === null) return false;
     const trimmed = name.trim();
     if (!trimmed) {
@@ -384,7 +457,7 @@ export function initLibrary(api) {
     }
     const existing = state.items.find((d) => d.name === trimmed);
     if (existing) {
-      if (!confirm(`已存在同名文件「${trimmed}」，要打开它吗？`)) return false;
+      if (!(await modalConfirm(`已存在同名文件「${trimmed}」，要打开它吗？`))) return false;
       await openItem(existing);
       return true;
     }
@@ -431,7 +504,7 @@ export function initLibrary(api) {
     } catch (err) {
       if (err.status === 404) {
         // 文件被删了：用当前内容重新建一个同名文件
-        if (confirm(`文件「${binding.name}」已不存在，要用当前内容重建吗？`)) {
+        if (await modalConfirm(`文件「${binding.name}」已不存在，要用当前内容重建吗？`)) {
           try {
             const { diagram } = await request(`/api/diagrams/${enc(binding.name)}`, {
               method: 'POST',
@@ -457,7 +530,7 @@ export function initLibrary(api) {
   async function newFileFromCurrent() {
     const source = api.getSource();
     const suggested = (source.split('\n')[0] || '').replace(/[:\s]/g, '').slice(0, 20) || '未命名图';
-    const name = prompt('保存为新文件，文件名：', suggested);
+    const name = await modalInput('保存为新文件', suggested);
     if (name === null) return false;
     const trimmed = name.trim();
     if (!trimmed) {
@@ -498,7 +571,7 @@ export function initLibrary(api) {
   }
 
   async function renameItem(d) {
-    const name = prompt('重命名为：', d.name);
+    const name = await modalInput('重命名', d.name);
     if (name === null) return;
     const trimmed = name.trim();
     if (!trimmed || trimmed === d.name) return;
@@ -523,7 +596,7 @@ export function initLibrary(api) {
   }
 
   async function removeItem(d) {
-    if (!confirm(`确定删除文件「${d.name}」？删除后不可恢复。`)) return;
+    if (!(await modalConfirm(`确定删除文件「${d.name}」？删除后不可恢复。`))) return;
     try {
       await request(`/api/diagrams/${enc(d.name)}`, { method: 'DELETE' });
       if (binding && binding.name === d.name) unbind();
