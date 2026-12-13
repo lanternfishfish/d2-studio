@@ -70,9 +70,14 @@ MCP 服务是 REST API 的**薄客户端**——每个工具背后都是一次 H
 
 后端地址可用 `--api http://127.0.0.1:9000`（或环境变量 `D2STUDIO_API`）指定。
 
-6 个工具：
+8 个工具（**文件名就是参数**，不用先查 id）：
 
-`diagram_list` / `diagram_get` / `diagram_create` / `diagram_update` / `diagram_delete` / `diagram_render`
+`diagram_list` / `diagram_get` / `diagram_create` / `diagram_update` / `diagram_rename` /
+`diagram_delete` / `diagram_render` / `diagram_export`
+
+- `diagram_render {name 或 source, format: "svg"|"png", ...}` —— png 时返回 base64，多模态 AI 可直接看图
+- `diagram_export {name}` —— 返回人类可打开的渲染 URL，agent 可以把链接直接发给用户
+- 编译失败返回带 `range` 的 `errors`，AI 据此改源码再试
 
 在支持 MCP 的客户端（DSH、Claude Desktop、Cursor…）里注册：
 
@@ -106,28 +111,34 @@ AI 会 `diagram_create` 存入图库、`diagram_render` 渲染成 SVG 给你看�
 
 ## REST API
 
+**文件名就是标识**——路径里直接写名字（URL 编码），和文件系统一致：
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/diagrams` | 列表（`?q=` 搜索、`?tag=` 过滤、`?include=source`） |
-| POST | `/api/diagrams` | 新建 `{name?, description?, tags?, source}` |
-| GET | `/api/diagrams/:id` | 详情（含源码） |
-| PUT | `/api/diagrams/:id` | 更新（只更新提供的字段） |
-| DELETE | `/api/diagrams/:id` | 删除 |
-| POST | `/api/render` | 渲染 `{source, layout?, themeID?, darkThemeID?, sketch?, center?, pad?, scale?}` → `{svg, renderOptions, durationMs}` |
-| GET | `/api/diagrams/:id/export.svg` | 导出图（SVG 自包含、字体内嵌，浏览器 / 聊天里直接看） |
+| POST | `/api/diagrams/{文件名}` | 新建（重名 409） |
+| GET | `/api/diagrams/{文件名}` | 详情（含源码） |
+| PUT | `/api/diagrams/{文件名}` | 更新；body 带 `name` 表示改名（目标重名 409） |
+| DELETE | `/api/diagrams/{文件名}` | 删除 |
+| POST | `/api/render` | `{source 或 name, format: "svg"\|"png", layout?, themeID?, darkThemeID?, sketch?, center?, pad?, scale?}` → SVG 或 base64 PNG |
+| GET | `/api/diagrams/{文件名}/export.svg` | 导出 SVG（自包含、字体内嵌） |
+| GET | `/api/diagrams/{文件名}/export.png` | 导出 PNG（`?scale=2` 两倍图） |
+
+文件名规则：不能为空、不能含 `/` 或 `\`、不能是 `.` / `..`、长度 ≤120。
 
 ```bash
-# 渲染一段 D2 源码
+# 新建
+curl -X POST 'http://127.0.0.1:8360/api/diagrams/%E8%AE%A2%E5%8D%95%E7%B3%BB%E7%BB%9F' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"订单系统","tags":["架构"],"source":"用户 -> 订单服务 -> 数据库"}'
+
+# 渲染成 PNG（base64）
 curl -X POST http://127.0.0.1:8360/api/render \
   -H 'Content-Type: application/json' \
-  -d '{"source": "用户 -> 网关 -> 服务\n服务 -> 数据库"}'
+  -d '{"source":"用户 -> 网关","format":"png","scale":2}'
 
-# 存进图库，然后拿分享链接
-curl -X POST http://127.0.0.1:8360/api/diagrams \
-  -H 'Content-Type: application/json' \
-  -d '{"name": "订单系统", "tags": ["架构"], "source": "用户 -> 订单服务 -> 数据库"}'
-# → {"diagram":{"id":1,...}}
-# 打开 http://127.0.0.1:8360/api/diagrams/1/export.svg 就能看到渲染结果
+# 分享链接（浏览器直接打开）
+# http://127.0.0.1:8360/api/diagrams/订单系统/export.svg
 ```
 
 渲染选项沿用「跟随源码」语义：不传 `layout` / `themeID` 就交给源码里的 `vars.d2-config`
@@ -141,6 +152,14 @@ curl -X POST http://127.0.0.1:8360/api/diagrams \
 d2studio render 架构.d2                                # 生成 架构.svg
 d2studio render 架构.d2 -o 架构.png --scale 2 --theme 200   # 两倍图 PNG
 echo 'a -> b' | d2studio render --stdout               # SVG 打到 stdout，可接管道
+```
+
+也可以直接对图库里的**文件**操作（按名字，和 REST/MCP 一致）：
+
+```bash
+d2studio list                                  # 列出图库文件
+d2studio list --tag 架构                       # 按标签过滤
+d2studio export 电商下单流程 -o 电商.png --scale 2   # 渲染库里的文件
 ```
 
 选项：`--layout dagre|elk`、`--theme <id>`、`--dark-theme <id>`、`--sketch`、`--center`、

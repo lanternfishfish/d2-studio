@@ -28,7 +28,7 @@ src/library.js        文件面板：图库以文件系统方式存取后端 SQL
 src/styles.css        样式（明暗两套 CSS 变量）
 server/               Rust 静态服务器（v0.1 纯离线版，保留作参考）
 backend/              Node 后端（v0.2 主推）：SQLite + REST + MCP + 渲染引擎
-  src/main.ts         CLI：serve（默认）/ mcp / render 子命令
+  src/main.ts         CLI：serve（默认）/ mcp / render / export / list 子命令
   src/api.ts          Fastify：/api/diagrams CRUD、/api/render、导出、静态托管
   src/db.ts           node:sqlite 存储层
   src/d2-engine.ts    主线程跑 @terrastruct/d2 的 Go WASM（串行队列）
@@ -82,10 +82,11 @@ CodeMirror onChange
 
 ### 人和 AI 协作（文件关联 + 自动同步）
 
-前端「文件面板」打开 / 新建一个文件后会「关联」它（关联 id 存 localStorage，刷新页面恢复）：
+前端「文件面板」打开 / 新建一个文件后会「关联」它（文件名存 localStorage，
+并同步到 URL `#/名字` 方便分享/刷新恢复）：
 
-- 轮询 `GET /api/diagrams/:id`（2.5s）→ source 变了且编辑器没有未推送改动 → 自动载入重渲染；
-  有本地改动时不覆盖，只提醒
+- 轮询 `GET /api/diagrams/{name}`（2.5s）→ source 变了且编辑器没有未推送改动 → 自动载入重渲染；
+  有本地改动时不覆盖，只提醒；404（被删/改名）时取消关联并提示
 - 编辑器改动 → 防抖 1.2s `PUT` 自动保存；切换文件前 `flushPending()` 先刷盘
 - 顶栏「保存」= 写回当前文件（没打开文件则新建）；「.d2」按钮才是下载文件（导出语义）
 - `db.ts` 开了 `PRAGMA journal_mode = WAL` + `busy_timeout = 5000`，
@@ -163,6 +164,12 @@ CodeMirror onChange
     2 输入为空或缺参数。`main.ts` 里 `render` 在通用参数解析**之前**处理，
     它的参数集（`-o/--format/--theme...`）和 serve/mcp 不共享，别合并进 parseArgs。
 
+21. **文件名就是公开标识（name-as-id）。** 数据库内部保留自增 `id` 做物理主键，
+    但 REST 路径（`/api/diagrams/{name}`）、MCP 参数、导出 URL、CLI 全部用 name；
+    `db.ts` 有 `isValidName()`（禁 `/` `\`、禁 `.`/`..`、限长 120），`name` 有唯一索引
+    （老库若有重复名索引会建不上，靠代码层 `exists()` 兜底返回 409）。
+    **别把数字 id 再暴露给用户/agent**——那会重新引入不必要的映射层。
+
 17. **改前端后必须重新 `npm run build` 再 `npm run build:exe`**：`dist/` 会被打进 exe，
     embed-assets.mjs 按内容哈希判断是否重新生成（内容没变会跳过）。
 
@@ -194,11 +201,11 @@ __d2studio.resolvedThemeID                    // 实际生效的主题
 
 ```bash
 cd backend
-node scripts/smoke-test.mjs        # 起 MCP 子进程，把 6 个工具全调一遍（REST 也可直连 curl）
+node scripts/smoke-test.mjs        # 起 MCP 子进程，把 8 个工具全调一遍（按文件名）
 node scripts/smoke-exe-mcp.mjs     # 对 build/d2studio.exe 做同样的 MCP 冒烟
 ```
 
-REST 快速自检：`GET /api/health`、`POST /api/render`、`GET /api/diagrams/:id/export.svg`。
+REST 快速自检：`GET /api/health`、`POST /api/render`、`GET /api/diagrams/{名字}/export.svg`。
 
 ## 约定
 

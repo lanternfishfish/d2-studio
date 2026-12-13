@@ -1,11 +1,11 @@
-// SQLite 存储层：图的元数据 + 源码。用 node:sqlite（Node 内置，无原生依赖，
-// 单文件 exe 里也能跑）。
+// SQLite 存储层：图库 = 文件系统，**文件名（name）就是公开的唯一标识**。
+// 数据库内部保留自增 id 作为物理主键（供外键/排序用），但所有对外接口
+// （REST / MCP / CLI / 导出 URL）都用 name。name 有唯一索引，老数据自动迁移。
 
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export interface Diagram {
-  id: number;
   name: string;
   description: string;
   tags: string[];
@@ -16,7 +16,6 @@ export interface Diagram {
 }
 
 export interface DiagramInput {
-  name?: string;
   description?: string;
   tags?: string[];
   source?: string;
@@ -40,6 +39,23 @@ interface Row {
   updated_at: string;
 }
 
+/** 文件名合法性：非空、无路径分隔符、不是 . / ..、去掉首尾空格、长度受限。 */
+export function isValidName(name: unknown): name is string {
+  if (typeof name !== 'string') return false;
+  const n = name.trim();
+  if (!n) return false;
+  if (n.length > 120) return false;
+  if (n === '.' || n === '..') return false;
+  if (/[/\\]/.test(n)) return false;
+  if (/[\u0000-\u001f\u007f]/.test(n)) return false;
+  return true;
+}
+
+export function normalizeName(name: unknown): string | null {
+  if (!isValidName(name)) return null;
+  return (name as string).trim();
+}
+
 export class DiagramStore {
   private db: any;
 
@@ -50,6 +66,12 @@ export class DiagramStore {
   /** 打开（或创建）数据库。动态加载 node:sqlite 并先装好实验性警告过滤。 */
   static async open(dbPath: string): Promise<DiagramStore> {
     mkdirSync(dirname(dbPath), { recursive: true });
+    // node:sqlite 是实验性模块，加载时会有 ExperimentalWarning；
+    // 动态 import 之前装上过滤，把它滤掉（其它警告照常输出）
+    process.removeAllListeners('warning');
+    process.on('warning', (w: any) => {
+      if (w?.name !== 'ExperimentalWarning') console.warn(w);
+    });
     const sqlite = await import('node:sqlite');
     const db = new sqlite.DatabaseSync(dbPath);
     db.exec(`
@@ -63,11 +85,15 @@ export class DiagramStore {
         created_at  TEXT NOT NULL,
         updated_at  TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_diagrams_name ON diagrams(name);
       CREATE INDEX IF NOT EXISTS idx_diagrams_updated ON diagrams(updated_at DESC);
     `);
-    // WAL + busy_timeout：serve 和 mcp 可能是两个进程共用同一个库，
-    // 并发读写（人和 AI 协作）需要它们不互相锁死
+    // name 唯一索引（老库可能已有重复名，建不上就靠代码层检查兜底）
+    try {
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_diagrams_name ON diagrams(name);');
+    } catch {
+      /* 已有重复名：放弃索引，写入时用代码检查 */
+    }
+    // WAL + busy_timeout：serve 和 mcp 可能是两个进程共用同一个库
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA busy_timeout = 5000;');
     return new DiagramStore(db);
@@ -75,7 +101,6 @@ export class DiagramStore {
 
   private toDiagram(r: Row): Diagram {
     return {
-      id: r.id,
       name: r.name,
       description: r.description,
       tags: parseTags(r.tags),
@@ -103,58 +128,73 @@ export class DiagramStore {
       ` ORDER BY updated_at DESC, id DESC`;
     const rows = this.db.prepare(sql).all(...args) as Row[];
     return rows.map((r) =>
-      opts.includeSource
-        ? this.toDiagram(r)
-        : ({ ...this.toDiagram(r), source: undefined } as Diagram)
+      opts.includeSource ? this.toDiagram(r) : omitSource(this.toDiagram(r))
     );
   }
 
-  get(id: number): Diagram | null {
-    const row = this.db.prepare('SELECT * FROM diagrams WHERE id = ?').get(id) as Row | undefined;
+  get(name: string): Diagram | null {
+    const row = this.db.prepare('SELECT * FROM diagrams WHERE name = ?').get(name) as Row | undefined;
     return row ? this.toDiagram(row) : null;
   }
 
-  create(input: DiagramInput): Diagram {
+  exists(name: string): boolean {
+    return this.db.prepare('SELECT 1 FROM diagrams WHERE name = ?').get(name) !== undefined;
+  }
+
+  /** 新建文件。重名返回 null（由调用方返回 409）。 */
+  create(name: string, input: DiagramInput): Diagram | null {
+    const n = normalizeName(name);
+    if (!n) return null;
+    if (this.exists(n)) return null;
     const now = new Date().toISOString();
-    const name = (input.name ?? '').trim() || `图 ${now.slice(0, 16).replace('T', ' ')}`;
     const tags = JSON.stringify(input.tags ?? []);
-    const result = this.db
+    this.db
       .prepare(
         `INSERT INTO diagrams (name, description, tags, source, theme, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(name, input.description ?? '', tags, input.source ?? '', input.theme ?? null, now, now);
-    const id = Number(result.lastInsertRowid);
-    return this.get(id)!;
+      .run(n, input.description ?? '', tags, input.source ?? '', input.theme ?? null, now, now);
+    return this.get(n);
   }
 
-  update(id: number, patch: DiagramInput): Diagram | null {
-    const existing = this.get(id);
+  /** 更新文件内容/元数据。body 里的 name 表示「改名」（目标已存在返回 null）。 */
+  update(name: string, patch: DiagramInput & { name?: string }): Diagram | null {
+    const existing = this.get(name);
     if (!existing) return null;
-    const next: Record<string, unknown> = { ...patch };
-    if (next.name !== undefined) next.name = String(next.name ?? '').trim() || existing.name;
-    if (next.tags !== undefined) next.tags = next.tags ?? [];
-    if (next.theme !== undefined) next.theme = next.theme ?? null;
+
+    let target = name;
+    if (patch.name !== undefined) {
+      const n = normalizeName(patch.name);
+      if (!n || n === name) {
+        if (n === name) patch = { ...patch, name: undefined };
+        else return null;
+      } else {
+        if (this.exists(n)) return null; // 目标名已被占用
+        target = n;
+      }
+    }
 
     const sets: string[] = [];
     const args: any[] = [];
     for (const key of ['name', 'description', 'tags', 'source', 'theme'] as const) {
-      const val = next[key];
-      if (val !== undefined) {
-        sets.push(`${key} = ?`);
-        args.push(key === 'tags' ? JSON.stringify(val as string[]) : val);
-      }
+      let val = patch[key];
+      if (val === undefined) continue;
+      if (key === 'name') val = target;
+      if (key === 'tags') val = JSON.stringify(val as string[]);
+      if (key === 'theme' && val === null) val = null;
+      sets.push(`${key} = ?`);
+      args.push(val);
     }
-    if (sets.length === 0) return existing;
+    if (!sets.length) return existing;
     sets.push('updated_at = ?');
     args.push(new Date().toISOString());
-    args.push(id);
-    this.db.prepare(`UPDATE diagrams SET ${sets.join(', ')} WHERE id = ?`).run(...args);
-    return this.get(id);
+    args.push(name);
+    this.db.prepare(`UPDATE diagrams SET ${sets.join(', ')} WHERE name = ?`).run(...args);
+    return this.get(target);
   }
 
-  delete(id: number): boolean {
-    const result = this.db.prepare('DELETE FROM diagrams WHERE id = ?').run(id);
+  delete(name: string): boolean {
+    const result = this.db.prepare('DELETE FROM diagrams WHERE name = ?').run(name);
     return Number(result.changes) > 0;
   }
 }
@@ -166,4 +206,8 @@ function parseTags(raw: string): string[] {
   } catch {
     return [];
   }
+}
+
+function omitSource(d: Diagram): Diagram {
+  return { ...d, source: undefined as any };
 }

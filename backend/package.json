@@ -1,6 +1,6 @@
 {
   "name": "d2studio-backend",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "D2 Studio 后端：SQLite 存储 + REST API + MCP 接口 + 渲染引擎，可打包成单个 exe",

@@ -1,11 +1,11 @@
 // MCP（Model Context Protocol）服务：stdio 传输，供 DSH / Claude / Cursor 等
-// AI 工具调用。暴露：图的 CRUD + 渲染（写 D2 码 → 出 SVG → 看错误 → 改）。
+// AI 工具调用。图库以「文件名」为标识——agent 直接按名字操作，不用先查 id。
 //
-// 实现：MCP 是 REST API 的**薄客户端**——所有工具背后都是对
-// `{apiBase}/api/*` 的 HTTP 调用（apiBase 由 main.ts 解析：优先连运行中的
-// serve，没有则在本进程自动起一个完整服务）。业务逻辑只在 REST 里有一份。
+// 工具：diagram_list / create / get / update / rename / delete / render / export
+//   render 支持 format: 'svg'|'png'（png 返回 base64）；export 返回人类可打开的 URL
 //
-// 用法：`d2studio mcp [--api http://127.0.0.1:8360]`。
+// 实现：MCP 是 REST API 的**薄客户端**——所有工具背后都是对 {apiBase}/api/*
+// 的 HTTP 调用（apiBase 由 main.ts 解析：优先连运行中的 serve，没有则自动起一个）。
 // 注意：MCP 用 stdout 走协议，任何日志都写 stderr。
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -47,12 +47,11 @@ async function apiFetch(apiBase: string, path: string, init?: RequestInit): Prom
   return body;
 }
 
-function idOf(args: any): number {
-  const id = Number(args?.id);
-  if (!Number.isInteger(id) || id <= 0) {
-    throw new McpError(ErrorCode.InvalidParams, 'id 必须是正整数');
+function nameOf(args: any): string {
+  if (typeof args?.name !== 'string' || !args.name.trim()) {
+    throw new McpError(ErrorCode.InvalidParams, 'name 是必填的文件名');
   }
-  return id;
+  return args.name.trim();
 }
 
 function asError(err: unknown): McpError {
@@ -60,7 +59,7 @@ function asError(err: unknown): McpError {
   const e = err as any;
   const message = e?.message || String(err);
   const status = Number(e?.status);
-  if (status === 400 || status === 404 || status === 413) {
+  if (status === 400 || status === 404 || status === 409 || status === 413) {
     return new McpError(ErrorCode.InvalidParams, message);
   }
   return new McpError(ErrorCode.InternalError, message);
@@ -69,7 +68,7 @@ function asError(err: unknown): McpError {
 export async function runMcpServer(opts: McpOptions): Promise<void> {
   const { apiBase } = opts;
   const server = new Server(
-    { name: 'd2studio', version: '0.2.0' },
+    { name: 'd2studio', version: '0.3.0' },
     { capabilities: { tools: {} } }
   );
 
@@ -77,11 +76,11 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
     tools: [
       {
         name: 'diagram_list',
-        description: '列出图库里的所有图（不含源码，除非 includeSource=true）。',
+        description: '列出图库里的文件（不含源码，除非 includeSource=true）。',
         inputSchema: {
           type: 'object',
           properties: {
-            query: { type: 'string', description: '按名称/描述/源码模糊搜索' },
+            query: { type: 'string', description: '按文件名/描述/源码模糊搜索' },
             tag: { type: 'string', description: '按标签过滤' },
             includeSource: { type: 'boolean', description: '是否带上源码' },
           },
@@ -89,69 +88,97 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
       },
       {
         name: 'diagram_get',
-        description: '取一张图的完整信息（含源码）。',
+        description: '读取一个文件的完整内容（含源码）。',
         inputSchema: {
           type: 'object',
-          properties: { id: { type: 'integer', description: '图 id' } },
-          required: ['id'],
+          properties: { name: { type: 'string', description: '文件名' } },
+          required: ['name'],
         },
       },
       {
         name: 'diagram_create',
-        description: '新建一张图并存入图库。',
+        description: '新建一个文件（重名会失败）。',
         inputSchema: {
           type: 'object',
           properties: {
-            name: { type: 'string', description: '图名（不填自动生成）' },
+            name: { type: 'string', description: '文件名（唯一标识，不能含 / 或 \\）' },
             description: { type: 'string' },
             tags: { type: 'array', items: { type: 'string' } },
             source: { type: 'string', description: 'D2 源码' },
           },
-          required: ['source'],
+          required: ['name'],
         },
       },
       {
         name: 'diagram_update',
-        description: '更新一张图的字段（只更新提供的字段）。',
+        description: '更新一个文件的内容/元数据（只更新提供的字段；含 newName 时改名）。',
         inputSchema: {
           type: 'object',
           properties: {
-            id: { type: 'integer' },
-            name: { type: 'string' },
+            name: { type: 'string', description: '当前文件名' },
+            newName: { type: 'string', description: '改名后的文件名（可选）' },
             description: { type: 'string' },
             tags: { type: 'array', items: { type: 'string' } },
             source: { type: 'string' },
             theme: { type: ['string', 'null'] },
           },
-          required: ['id'],
+          required: ['name'],
+        },
+      },
+      {
+        name: 'diagram_rename',
+        description: '给文件改名（新名字不能与现有文件重名）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: '当前文件名' },
+            newName: { type: 'string', description: '新文件名' },
+          },
+          required: ['name', 'newName'],
         },
       },
       {
         name: 'diagram_delete',
-        description: '删除一张图。',
+        description: '删除一个文件。',
         inputSchema: {
           type: 'object',
-          properties: { id: { type: 'integer' } },
-          required: ['id'],
+          properties: { name: { type: 'string' } },
+          required: ['name'],
         },
       },
       {
         name: 'diagram_render',
         description:
-          '把 D2 源码渲染成 SVG（也可以用 id 渲染图库里已存的图）。编译失败时返回 errors 列表（每条带 range 和 errmsg），可以据此修改源码再试。',
+          '把 D2 源码渲染成 SVG 或 PNG（也可以用 name 渲染图库里的文件）。' +
+          '编译失败时返回 errors 列表（每条带 range 和 errmsg），可以据此修改源码再试。',
         inputSchema: {
           type: 'object',
           properties: {
-            source: { type: 'string', description: 'D2 源码（与 id 二选一，优先用 source）' },
-            id: { type: 'integer', description: '图库里的图 id' },
+            name: { type: 'string', description: '图库里的文件名（与 source 二选一，优先用 source）' },
+            source: { type: 'string', description: 'D2 源码' },
+            format: { type: 'string', enum: ['svg', 'png'], description: '输出格式，默认 svg；png 返回 base64' },
             layout: { type: 'string', enum: ['dagre', 'elk'], description: '布局引擎' },
             themeID: { type: 'integer', description: '主题 id（0~299+）' },
             darkThemeID: { type: 'integer' },
             sketch: { type: 'boolean' },
             center: { type: 'boolean' },
             pad: { type: 'integer' },
-            scale: { type: 'number' },
+            scale: { type: 'number', description: 'PNG 放大倍数' },
           },
+        },
+      },
+      {
+        name: 'diagram_export',
+        description: '生成一个人类可以直接在浏览器打开的渲染链接（SVG 或 PNG）。',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: '图库里的文件名' },
+            format: { type: 'string', enum: ['svg', 'png'], description: '默认 svg' },
+            themeID: { type: 'integer' },
+            layout: { type: 'string', enum: ['dagre', 'elk'] },
+          },
+          required: ['name'],
         },
       },
     ],
@@ -159,6 +186,7 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
+    const enc = (s: string) => encodeURIComponent(s);
     try {
       switch (name) {
         case 'diagram_list': {
@@ -171,61 +199,74 @@ export async function runMcpServer(opts: McpOptions): Promise<void> {
           return text({ diagrams });
         }
         case 'diagram_get': {
-          const id = idOf(args);
-          const { diagram } = await apiFetch(apiBase, `/api/diagrams/${id}`);
+          const { diagram } = await apiFetch(apiBase, `/api/diagrams/${enc(nameOf(args))}`);
           return text({ diagram });
         }
         case 'diagram_create': {
-          if (typeof args?.source !== 'string') {
-            throw new McpError(ErrorCode.InvalidParams, 'source 是必填的 D2 源码');
-          }
-          const { diagram } = await apiFetch(apiBase, '/api/diagrams', {
+          const n = nameOf(args);
+          const { diagram } = await apiFetch(apiBase, `/api/diagrams/${enc(n)}`, {
             method: 'POST',
             body: JSON.stringify({
-              name: typeof args.name === 'string' ? args.name : undefined,
               description: typeof args.description === 'string' ? args.description : undefined,
               tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
-              source: args.source,
+              source: typeof args.source === 'string' ? args.source : undefined,
             }),
           });
           return text({ diagram });
         }
         case 'diagram_update': {
-          const id = idOf(args);
+          const n = nameOf(args);
           const patch: Record<string, unknown> = {};
-          for (const key of ['name', 'description', 'source'] as const) {
-            if (typeof args?.[key] === 'string') patch[key] = args[key];
-          }
+          if (typeof args?.newName === 'string') patch.name = args.newName;
+          if (typeof args?.description === 'string') patch.description = args.description;
+          if (typeof args?.source === 'string') patch.source = args.source;
           if (args?.theme === null) patch.theme = null;
           if (Array.isArray(args?.tags)) patch.tags = args.tags.map(String);
-          const { diagram } = await apiFetch(apiBase, `/api/diagrams/${id}`, {
+          const { diagram } = await apiFetch(apiBase, `/api/diagrams/${enc(n)}`, {
             method: 'PUT',
             body: JSON.stringify(patch),
           });
           return text({ diagram });
         }
+        case 'diagram_rename': {
+          const n = nameOf(args);
+          if (typeof args?.newName !== 'string' || !args.newName.trim()) {
+            throw new McpError(ErrorCode.InvalidParams, 'newName 是必填的新文件名');
+          }
+          const { diagram } = await apiFetch(apiBase, `/api/diagrams/${enc(n)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ name: args.newName.trim() }),
+          });
+          return text({ diagram });
+        }
         case 'diagram_delete': {
-          const id = idOf(args);
-          await apiFetch(apiBase, `/api/diagrams/${id}`, { method: 'DELETE' });
+          await apiFetch(apiBase, `/api/diagrams/${enc(nameOf(args))}`, { method: 'DELETE' });
           return text({ deleted: true });
         }
         case 'diagram_render': {
-          let source: string;
+          const payload: Record<string, unknown> = {};
           if (typeof args?.source === 'string' && args.source.trim()) {
-            source = args.source;
-          } else if (args?.id !== undefined) {
-            const id = idOf(args);
-            const { diagram } = await apiFetch(apiBase, `/api/diagrams/${id}`);
-            source = diagram.source;
+            payload.source = args.source;
           } else {
-            throw new McpError(ErrorCode.InvalidParams, '需要提供 source 或 id');
+            payload.name = nameOf(args);
           }
-          const payload: Record<string, unknown> = { source };
+          payload.format = args?.format === 'png' ? 'png' : 'svg';
           for (const key of ['layout', 'themeID', 'darkThemeID', 'sketch', 'center', 'pad', 'scale'] as const) {
             if (args?.[key] !== undefined && args[key] !== null && args[key] !== '') payload[key] = args[key];
           }
           const result = await apiFetch(apiBase, '/api/render', { method: 'POST', body: JSON.stringify(payload) });
           return text(result);
+        }
+        case 'diagram_export': {
+          const n = nameOf(args);
+          const format = args?.format === 'png' ? 'png' : 'svg';
+          const q = new URLSearchParams();
+          for (const key of ['themeID', 'layout'] as const) {
+            if (args?.[key] !== undefined && args[key] !== null && args[key] !== '') q.set(key, String(args[key]));
+          }
+          const qs = q.toString();
+          const url = `${apiBase}/api/diagrams/${enc(n)}/export.${format}${qs ? '?' + qs : ''}`;
+          return text({ url });
         }
         default:
           throw new McpError(ErrorCode.MethodNotFound, `未知工具：${name}`);

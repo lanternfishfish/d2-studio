@@ -3,12 +3,15 @@
 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { DiagramStore } from './db.js';
-import { D2Engine } from './d2-engine.js';
+import { writeFileSync } from 'node:fs';
+import { DiagramStore, normalizeName } from './db.js';
+import { D2Engine, pickCompileOptions } from './d2-engine.js';
 import { buildApp } from './api.js';
 import { runMcpServer } from './mcp.js';
 import { META } from './generated/embedded.js';
 import { parseRenderArgs, runRender, RENDER_HELP } from './render-cli.js';
+import { svgToPng } from './raster.js';
+import { D2Error, parseD2Errors } from './errors.js';
 
 const APP_VERSION = META.appVersion;
 const DEFAULT_PORT = 8360;
@@ -24,7 +27,9 @@ const HELP = `D2 Studio —— 所见即所得的 D2 架构图编辑器（后端
 用法:
     d2studio [serve] [-p 端口] [-H 地址] [--db 数据库文件]
     d2studio mcp [--api 后端地址] [--db 数据库文件]
-    d2studio render [输入.d2] [-o 输出] [渲染选项...]   # 输入 D2 DSL，输出 SVG/PNG（见 render --help）
+    d2studio render [输入.d2] [-o 输出] [渲染选项...]   # D2 DSL → SVG/PNG（见 render --help）
+    d2studio export <文件名> [-o 输出] [渲染选项...]    # 渲染图库里的文件
+    d2studio list [--q 搜索] [--tag 标签]               # 列出图库文件
 
 选项:
   -p, --port <端口>  监听端口 [默认: ${DEFAULT_PORT}]（被占用会自动往后找）
@@ -34,14 +39,14 @@ const HELP = `D2 Studio —— 所见即所得的 D2 架构图编辑器（后端
   -h, --help         显示这份帮助
   -V, --version      显示版本号
 
-REST 速览:
-  GET    /api/diagrams              列表（?q= 搜索, ?tag= 过滤）
-  POST   /api/diagrams              新建 {name?, tags?, source}
-  GET    /api/diagrams/:id          详情（含源码）
-  PUT    /api/diagrams/:id          更新
-  DELETE /api/diagrams/:id          删除
-  POST   /api/render                渲染 {source, layout?, themeID?, ...} → SVG
-  GET    /api/diagrams/:id/export.svg  导出图（浏览器/聊天里直接看）
+REST 速览（文件名就是标识）:
+  GET    /api/diagrams                    列表（?q= 搜索, ?tag= 过滤）
+  POST   /api/diagrams/{文件名}           新建（重名 409）
+  GET    /api/diagrams/{文件名}           详情（含源码）
+  PUT    /api/diagrams/{文件名}           更新 / 改名（body 带 name）
+  DELETE /api/diagrams/{文件名}           删除
+  POST   /api/render                      {source|name, format: svg|png, ...}
+  GET    /api/diagrams/{文件名}/export.svg|.png   导出图（直接看）
 
 例子:
     d2studio                   在 127.0.0.1:8360 上打开
@@ -49,7 +54,8 @@ REST 速览:
     d2studio -H 0.0.0.0        让同一局域网的其他设备也能访问
     d2studio mcp               启动 MCP 服务（背后走 REST；有 serve 就复用，没有就自己起一个）
     d2studio render 架构.d2 -o 架构.png --theme 200     # 渲染成 PNG
-    echo 'a -> b' | d2studio render --stdout            # 渲染成 SVG 打 stdout
+    d2studio export 电商下单流程 -o 电商.png            # 导出图库里的文件
+    d2studio list                                       # 看图库有什么
 `;
 
 interface Cli {
@@ -175,6 +181,16 @@ async function serve(cli: Cli, store: DiagramStore, engine: D2Engine) {
 async function main() {
   const argv = process.argv.slice(2);
 
+  // list / export：对图库（SQLite）操作，参数独立
+  if (argv[0] === 'list' || argv[0] === 'ls') {
+    process.exitCode = await runList(argv.slice(1));
+    return;
+  }
+  if (argv[0] === 'export') {
+    process.exitCode = await runExport(argv.slice(1));
+    return;
+  }
+
   // render 子命令：参数独立（-o/--format/渲染选项），不进 serve/mcp 的参数解析
   if (argv[0] === 'render') {
     let parsed;
@@ -203,6 +219,147 @@ async function main() {
   const store = await DiagramStore.open(dbPath);
   const engine = new D2Engine();
   await serve(cli, store, engine);
+}
+
+/**
+ * `d2studio list`：列出图库里的文件（名字 = 标识）。
+ */
+async function runList(argv: string[]): Promise<number> {
+  let q: string | undefined;
+  let tag: string | undefined;
+  let db: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--q' || a === '--query') q = argv[++i];
+    else if (a === '--tag') tag = argv[++i];
+    else if (a === '--db') db = argv[++i];
+    else if (a === '-h' || a === '--help') {
+      console.log('用法: d2studio list [--q 搜索] [--tag 标签] [--db 数据库]');
+      return 0;
+    } else {
+      console.error(`  未知参数：${a}`);
+      return 1;
+    }
+  }
+  const store = await DiagramStore.open(db ?? defaultDbPath());
+  const diagrams = store.list({ q, tag, includeSource: false });
+  if (!diagrams.length) {
+    console.log('（图库是空的）');
+    return 0;
+  }
+  for (const d of diagrams) {
+    const tags = d.tags?.length ? `  [${d.tags.join(', ')}]` : '';
+    console.log(`${d.name}${tags}  ${d.updated_at.slice(0, 16).replace('T', ' ')}`);
+  }
+  return 0;
+}
+
+/**
+ * `d2studio export <名字>`：按文件名把图库里的图渲染成 SVG / PNG。
+ */
+async function runExport(argv: string[]): Promise<number> {
+  let name: string | null = null;
+  let output: string | null = null;
+  let format: 'svg' | 'png' | null = null;
+  let stdout = false;
+  let db: string | null = null;
+  const compile: Record<string, unknown> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    switch (a) {
+      case '-o':
+      case '--output':
+        output = argv[++i] ?? null;
+        break;
+      case '--format': {
+        const v = (argv[++i] ?? '').toLowerCase();
+        if (v !== 'svg' && v !== 'png') return fail(`--format 只支持 svg / png，收到：${v}`);
+        format = v;
+        break;
+      }
+      case '--stdout':
+        stdout = true;
+        break;
+      case '--db':
+        db = argv[++i] ?? null;
+        break;
+      case '--layout':
+        compile.layout = argv[++i] ?? '';
+        break;
+      case '--theme':
+        compile.themeID = Number(argv[++i]);
+        break;
+      case '--dark-theme':
+        compile.darkThemeID = Number(argv[++i]);
+        break;
+      case '--sketch':
+        compile.sketch = true;
+        break;
+      case '--center':
+        compile.center = true;
+        break;
+      case '--pad':
+        compile.pad = Number(argv[++i]);
+        break;
+      case '--scale':
+        compile.scale = Number(argv[++i]);
+        break;
+      case '-h':
+      case '--help':
+        console.log(
+          '用法: d2studio export <文件名> [-o 输出] [--format svg|png] [--layout] [--theme] [--scale] [--db 数据库]\n' +
+            '     d2studio export 电商下单流程 -o 电商.png --scale 2'
+        );
+        return 0;
+      default:
+        if (a.startsWith('-')) return fail(`未知参数：${a}`);
+        if (name !== null) return fail(`只能指定一个文件名：${name} 和 ${a}`);
+        name = a;
+    }
+  }
+  if (!name) return fail('需要指定图库里的文件名，例如：d2studio export 电商下单流程 -o 电商.png');
+  const n = normalizeName(name);
+  if (!n) return fail('文件名非法：不能为空、不能含 / 或 \\');
+  const store = await DiagramStore.open(db ?? defaultDbPath());
+  const diagram = store.get(n);
+  if (!diagram) return fail(`文件「${name}」不存在（可用 d2studio list 查看）`);
+
+  const engine = new D2Engine();
+  const started = performance.now();
+  try {
+    const result = await engine.compileRender(diagram.source, pickCompileOptions(compile));
+    const elapsed = Math.round(performance.now() - started);
+    const fmt = format ?? (output?.toLowerCase().endsWith('.png') ? 'png' : 'svg');
+    if (fmt === 'png') {
+      const png = await svgToPng(result.svg, { scale: Number(compile.scale ?? 1) });
+      if (stdout) process.stdout.write(png);
+      else if (output) {
+        writeFileSync(output, png);
+        console.error(`  已写出 ${output}（${png.length} 字节，${elapsed}ms）`);
+      } else {
+        return fail('PNG 输出需要 -o 指定文件，或加 --stdout');
+      }
+    } else {
+      if (stdout || !output) process.stdout.write(result.svg);
+      else {
+        writeFileSync(output, result.svg);
+        console.error(`  已写出 ${output}（${Buffer.byteLength(result.svg)} 字节，${elapsed}ms）`);
+      }
+    }
+    return 0;
+  } catch (err) {
+    if (err instanceof D2Error) {
+      console.error('  编译失败：');
+      for (const issue of parseD2Errors(err.message)) console.error(`    ${issue.range ?? ''}${issue.errmsg}`);
+      return 1;
+    }
+    throw err;
+  }
+}
+
+function fail(message: string): number {
+  console.error(`  ${message}`);
+  return 1;
 }
 
 /**

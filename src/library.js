@@ -1,22 +1,24 @@
 /**
- * 文件面板：图库以「文件系统」的方式呈现——新建文件、打开、保存、重命名、删除、搜索、
- * 复制导出链接。后端是 SQLite，但操作语义是文件。
+ * 文件面板：图库以「文件系统」的方式呈现——**文件名就是标识**（和 REST / MCP 一致）。
+ * 新建、打开、保存、重命名、删除、搜索、复制导出链接，操作语义都是文件。
  *
  * 「关联 + 自动同步」：打开或新建一个文件后，编辑器与它建立关联——
- *   · AI（MCP）改了这张图 → 编辑器轮询检测到，自动载入新版本并重新渲染
+ *   · AI（MCP）改了它 → 编辑器轮询检测到，自动载入新版本并重新渲染
  *   · 你在编辑器里改 → 自动存回（防抖 1.2s），AI 随时拿到最新源码
- * 关联 id 存 localStorage，刷新页面后自动恢复上次打开的文件。
+ * 关联的文件名存在 localStorage（并同步到 URL #/名字，方便分享和刷新恢复）。
  *
  * 离线（后端未运行）时：面板显示提示，新建/保存降级为本地操作（保存 = 下载 .d2）。
  */
 
 const $ = (id) => document.getElementById(id);
 
-const LS_LINKED = 'd2studio.linkedId';
+const LS_LINKED = 'd2studio.linkedName';
 const LS_PANEL = 'd2studio.panelCollapsed';
 const POLL_MS = 2500; // 检查 AI 更新的间隔
 const PUSH_MS = 1200; // 本地编辑后自动保存的防抖
 const WARN_AGAIN_MS = 15000; // 同一条「有新版本未载入」提示的最短间隔
+
+const enc = (name) => encodeURIComponent(name);
 
 export function initLibrary(api) {
   const state = {
@@ -25,7 +27,7 @@ export function initLibrary(api) {
     query: '',
   };
 
-  // 当前打开的文件：{ id, committed（最后一次载入/推送的源码）, updatedAt, name, warnedAt }
+  // 当前打开的文件：{ name, committed（最后一次载入/推送的源码）, updatedAt, warnedAt }
   let binding = null;
   let pollTimer = null;
   let pushTimer = null;
@@ -91,23 +93,43 @@ export function initLibrary(api) {
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
+  /* ── URL hash（可分享 / 刷新恢复） ─────────────────────── */
+
+  function hashName() {
+    const m = /^#\/(.+)$/.exec(location.hash || '');
+    if (!m) return null;
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return null;
+    }
+  }
+
+  function setHash(name) {
+    const next = name ? `#/${encodeURIComponent(name)}` : '';
+    if (location.hash === next) return;
+    try {
+      history.replaceState(null, '', location.pathname + location.search + next);
+    } catch { /* 忽略 */ }
+  }
+
   /* ── 关联 + 自动同步 ───────────────────────────────────── */
 
-  /** 建立关联。source/name 传 null 表示「先不载入内容」（用于恢复上次关联）。 */
-  function bindDiagram(id, source, updatedAt, name) {
+  /** 建立关联。source 传 null 表示「先不载入内容」（用于恢复上次关联/深链接）。 */
+  function bindFile(name, source, updatedAt) {
     binding = {
-      id,
+      name,
       committed: source ?? null,
       updatedAt: updatedAt ?? null,
-      name: name ?? null,
       warnedAt: 0,
     };
     try {
-      localStorage.setItem(LS_LINKED, String(id));
+      localStorage.setItem(LS_LINKED, name);
     } catch { /* 忽略 */ }
-    updateLinkedChip();
+    setHash(name);
+    updateSyncChip();
     ensurePolling();
-    if (source == null) loadLinkedIntoEditor();
+    if (source == null) loadCurrentIntoEditor();
     renderFiles();
   }
 
@@ -117,30 +139,30 @@ export function initLibrary(api) {
     try {
       localStorage.removeItem(LS_LINKED);
     } catch { /* 忽略 */ }
-    updateLinkedChip();
+    setHash(null);
+    updateSyncChip();
     api.onFileName('');
     renderFiles();
   }
 
-  /** 恢复上次关联时，直接把那个文件载进编辑器。 */
-  async function loadLinkedIntoEditor() {
+  /** 把当前关联的文件载进编辑器（启动恢复时用）。 */
+  async function loadCurrentIntoEditor() {
     if (!binding) return;
     try {
-      const { diagram } = await request(`/api/diagrams/${binding.id}`);
+      const { diagram } = await request(`/api/diagrams/${enc(binding.name)}`);
       binding.committed = diagram.source;
       binding.updatedAt = diagram.updated_at;
-      binding.name = diagram.name;
-      api.setSource(diagram.source, diagram.name || `图 ${diagram.id}`);
-      toast(`已打开上次的文件：${diagram.name}`, 'ok');
+      api.setSource(diagram.source, diagram.name);
+      toast(`已打开「${diagram.name}」`, 'ok');
     } catch (err) {
       if (err.status === 404) {
         unbind();
-        toast('上次打开的文件已被删除', 'error');
+        toast('上次打开的文件不存在了', 'error');
       }
     }
   }
 
-  function updateLinkedChip() {
+  function updateSyncChip() {
     const chip = $('chip-linked');
     if (binding && state.available) {
       chip.textContent = '⇄ 自动同步';
@@ -160,14 +182,13 @@ export function initLibrary(api) {
   async function pollBinding() {
     if (!binding || !state.available || binding.committed === null) return;
     try {
-      const { diagram } = await request(`/api/diagrams/${binding.id}`);
+      const { diagram } = await request(`/api/diagrams/${enc(binding.name)}`);
       if (diagram.source !== binding.committed) {
         const doc = api.getSource();
         if (doc === binding.committed) {
           binding.committed = diagram.source;
           binding.updatedAt = diagram.updated_at;
-          binding.name = diagram.name;
-          api.setSource(diagram.source, diagram.name || `图 ${diagram.id}`);
+          api.setSource(diagram.source, diagram.name);
           toast(`「${diagram.name}」有新版本（AI 更新），已自动载入`, 'ok');
           refresh();
         } else {
@@ -181,7 +202,7 @@ export function initLibrary(api) {
     } catch (err) {
       if (err.status === 404) {
         unbind();
-        toast('当前文件已被删除，已取消关联', 'error');
+        toast('当前文件已被删除或改名，已取消关联', 'error');
         refresh();
       }
     }
@@ -199,7 +220,7 @@ export function initLibrary(api) {
     const doc = api.getSource();
     if (doc === binding.committed) return;
     try {
-      const { diagram } = await request(`/api/diagrams/${binding.id}`, {
+      const { diagram } = await request(`/api/diagrams/${enc(binding.name)}`, {
         method: 'PUT',
         body: JSON.stringify({ source: doc }),
       });
@@ -271,7 +292,7 @@ export function initLibrary(api) {
   function renderRow(d) {
     const li = document.createElement('li');
     li.className = 'file-row';
-    if (binding && d.id === binding.id) li.classList.add('current');
+    if (binding && d.name === binding.name) li.classList.add('current');
     li.title = `打开「${d.name}」（${timeText(d.updated_at)}）`;
     li.addEventListener('click', () => openItem(d));
 
@@ -284,7 +305,7 @@ export function initLibrary(api) {
 
     const name = document.createElement('span');
     name.className = 'file-name';
-    name.textContent = d.name || `图 ${d.id}`;
+    name.textContent = d.name;
 
     const meta = document.createElement('span');
     meta.className = 'file-meta';
@@ -340,19 +361,19 @@ export function initLibrary(api) {
       toast('文件名不能为空', 'error');
       return false;
     }
-    if (state.items.some((d) => d.name === trimmed)) {
-      if (!confirm(`已存在同名文件「${trimmed}」，要用新文件覆盖它吗？`)) return false;
-      const existing = state.items.find((d) => d.name === trimmed);
+    const existing = state.items.find((d) => d.name === trimmed);
+    if (existing) {
+      if (!confirm(`已存在同名文件「${trimmed}」，要打开它吗？`)) return false;
       await openItem(existing);
       return true;
     }
     try {
-      const { diagram } = await request('/api/diagrams', {
+      const { diagram } = await request(`/api/diagrams/${enc(trimmed)}`, {
         method: 'POST',
-        body: JSON.stringify({ name: trimmed, source: '' }),
+        body: JSON.stringify({ source: '' }),
       });
       api.setSource('', diagram.name);
-      bindDiagram(diagram.id, diagram.source, diagram.updated_at, diagram.name);
+      bindFile(diagram.name, diagram.source, diagram.updated_at);
       api.markDirty(false);
       refresh();
       toast(`已新建文件「${diagram.name}」`, 'ok');
@@ -371,14 +392,13 @@ export function initLibrary(api) {
       return;
     }
     if (!binding) {
-      // 没打开文件 → 走新建流程，把当前内容存成新文件
       const ok = await newFileFromCurrent();
       if (ok) toast('已保存为新文件', 'ok');
       return;
     }
     const source = api.getSource();
     try {
-      const { diagram } = await request(`/api/diagrams/${binding.id}`, {
+      const { diagram } = await request(`/api/diagrams/${enc(binding.name)}`, {
         method: 'PUT',
         body: JSON.stringify({ source }),
       });
@@ -388,6 +408,26 @@ export function initLibrary(api) {
       refresh();
       toast(`已保存「${diagram.name}」`, 'ok');
     } catch (err) {
+      if (err.status === 404) {
+        // 文件被删了：用当前内容重新建一个同名文件
+        if (confirm(`文件「${binding.name}」已不存在，要用当前内容重建吗？`)) {
+          try {
+            const { diagram } = await request(`/api/diagrams/${enc(binding.name)}`, {
+              method: 'POST',
+              body: JSON.stringify({ source }),
+            });
+            bindFile(diagram.name, diagram.source, diagram.updated_at);
+            api.markDirty(false);
+            refresh();
+            toast(`已重建文件「${diagram.name}」`, 'ok');
+          } catch (e) {
+            toast('重建失败：' + e.message, 'error');
+          }
+        } else {
+          unbind();
+        }
+        return;
+      }
       toast('保存失败：' + err.message, 'error');
     }
   }
@@ -404,12 +444,12 @@ export function initLibrary(api) {
       return false;
     }
     try {
-      const { diagram } = await request('/api/diagrams', {
+      const { diagram } = await request(`/api/diagrams/${enc(trimmed)}`, {
         method: 'POST',
-        body: JSON.stringify({ name: trimmed, source }),
+        body: JSON.stringify({ source }),
       });
       api.setSource(source, diagram.name);
-      bindDiagram(diagram.id, diagram.source, diagram.updated_at, diagram.name);
+      bindFile(diagram.name, diagram.source, diagram.updated_at);
       api.markDirty(false);
       refresh();
       toast(`已保存为新文件「${diagram.name}」`, 'ok');
@@ -422,15 +462,14 @@ export function initLibrary(api) {
 
   async function openItem(d) {
     if (!state.available) return;
-    if (binding && binding.id === d.id && api.getSource() === binding.committed) {
-      // 已经是当前文件且内容一致，无需重载
-      return;
+    if (binding && binding.name === d.name && api.getSource() === binding.committed) {
+      return; // 已经是当前文件且内容一致
     }
     await flushPending();
     try {
-      const { diagram } = await request(`/api/diagrams/${d.id}`);
-      api.setSource(diagram.source, diagram.name || `图 ${diagram.id}`);
-      bindDiagram(diagram.id, diagram.source, diagram.updated_at, diagram.name);
+      const { diagram } = await request(`/api/diagrams/${enc(d.name)}`);
+      api.setSource(diagram.source, diagram.name);
+      bindFile(diagram.name, diagram.source, diagram.updated_at);
       toast(`已打开「${diagram.name}」`, 'ok');
     } catch (err) {
       toast('打开失败：' + err.message, 'error');
@@ -443,12 +482,16 @@ export function initLibrary(api) {
     const trimmed = name.trim();
     if (!trimmed || trimmed === d.name) return;
     try {
-      const { diagram } = await request(`/api/diagrams/${d.id}`, {
+      const { diagram } = await request(`/api/diagrams/${enc(d.name)}`, {
         method: 'PUT',
         body: JSON.stringify({ name: trimmed }),
       });
-      if (binding && binding.id === d.id) {
+      if (binding && binding.name === d.name) {
         binding.name = diagram.name;
+        try {
+          localStorage.setItem(LS_LINKED, diagram.name);
+        } catch { /* 忽略 */ }
+        setHash(diagram.name);
         api.onFileName(diagram.name);
       }
       refresh();
@@ -461,8 +504,8 @@ export function initLibrary(api) {
   async function removeItem(d) {
     if (!confirm(`确定删除文件「${d.name}」？删除后不可恢复。`)) return;
     try {
-      await request(`/api/diagrams/${d.id}`, { method: 'DELETE' });
-      if (binding && binding.id === d.id) unbind();
+      await request(`/api/diagrams/${enc(d.name)}`, { method: 'DELETE' });
+      if (binding && binding.name === d.name) unbind();
       toast(`已删除「${d.name}」`);
       refresh();
     } catch (err) {
@@ -471,7 +514,7 @@ export function initLibrary(api) {
   }
 
   async function copyExport(d) {
-    const url = `${location.origin}/api/diagrams/${d.id}/export.svg`;
+    const url = `${location.origin}/api/diagrams/${enc(d.name)}/export.svg`;
     try {
       await navigator.clipboard.writeText(url);
       toast(`导出链接已复制：${url}`, 'ok');
@@ -489,26 +532,29 @@ export function initLibrary(api) {
   });
   $('chip-linked').addEventListener('click', () => {
     if (!binding) return;
-    const id = binding.id;
+    const n = binding.name;
     unbind();
-    toast(`已取消关联（文件 ${id} 内容不变）`);
+    toast(`已取消关联（文件「${n}」内容不变）`);
   });
 
-  // 恢复面板折叠状态 + 上次打开的文件
+  // 恢复面板折叠状态
   try {
     if (localStorage.getItem(LS_PANEL) === '1') applyPanel(true);
   } catch { /* 忽略 */ }
 
   probe().then((ok) => {
     if (!ok) return;
-    const linked = (() => {
+    // 优先用 URL hash（可分享的深链接），否则用上次打开的文件名
+    const fromHash = hashName();
+    const stored = (() => {
       try {
-        return Number(localStorage.getItem(LS_LINKED) || '');
+        return localStorage.getItem(LS_LINKED) || '';
       } catch {
-        return 0;
+        return '';
       }
     })();
-    if (Number.isInteger(linked) && linked > 0) bindDiagram(linked, null, null, null);
+    const target = fromHash || stored;
+    if (target) bindFile(target, null, 0);
   });
 
   return {

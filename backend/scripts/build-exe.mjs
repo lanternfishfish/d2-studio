@@ -16,7 +16,8 @@ const buildDir = join(backend, 'build');
 const bundleFile = join(buildDir, 'bundle.cjs');
 const blobFile = join(buildDir, 'sea-prep.blob');
 const seaConfig = join(buildDir, 'sea-config.json');
-const exeOut = join(buildDir, 'd2studio.exe');
+// 可用 D2STUDIO_EXE_OUT 覆盖输出名（比如跑测试时不想动正在运行的 d2studio.exe）
+const exeOut = process.env.D2STUDIO_EXE_OUT || join(buildDir, 'd2studio.exe');
 const FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 
 mkdirSync(buildDir, { recursive: true });

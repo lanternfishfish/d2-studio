@@ -1,14 +1,16 @@
-// REST API：图的 CRUD、渲染、导出，以及生产模式下的静态前端托管。
+// REST API：图库以「文件系统」方式暴露，**文件名就是路径**。
 //
 // 约定：
-// - 所有 /api 响应允许跨域（方便本地工具直接调）。
-// - 渲染选项沿用「跟随源码」语义：请求里没给的字段不传给引擎（AGENTS.md 坑 2）。
-// - 编译失败返回 422 + 结构化 errors，而不是 500。
+// - /api/diagrams/{name}：name 是文件名（URL 编码）；重名 409、不存在 404、非法名 400
+// - /api/render：{source | name, format: 'svg'|'png', 渲染选项} → svg 文本或 png base64
+// - 渲染选项沿用「跟随源码」语义：请求里没给的字段不传给引擎（AGENTS.md 坑 2）
+// - 编译失败返回 422 + 结构化 errors
 
 import Fastify, { type FastifyInstance } from 'fastify';
-import { DiagramStore } from './db.js';
+import { DiagramStore, normalizeName } from './db.js';
 import { D2Engine, D2Error, pickCompileOptions } from './d2-engine.js';
 import { parseD2Errors } from './errors.js';
+import { svgToPng } from './raster.js';
 import { DIST, META } from './generated/embedded.js';
 
 export interface AppOptions {
@@ -60,7 +62,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     uptime: Math.round(process.uptime()),
   }));
 
-  // ── 图的 CRUD ────────────────────────────────────────────
+  // ── 文件 CRUD（名字 = 路径） ──────────────────────────────
   app.get('/api/diagrams', async (req) => {
     const query = (req.query ?? {}) as Record<string, string>;
     const diagrams = store.list({
@@ -71,64 +73,95 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     return { diagrams };
   });
 
-  app.post('/api/diagrams', async (req, reply) => {
+  app.post('/api/diagrams/:name', async (req, reply) => {
+    const name = normalizeName((req.params as any).name);
+    if (!name) return reply.status(400).send({ error: '文件名非法：不能为空、不能含 / 或 \\、不能是 . 或 ..' });
     const body = (req.body ?? {}) as Record<string, any>;
     if (typeof body.source === 'string' && body.source.length > 1_000_000) {
       return reply.status(413).send({ error: 'source 太大（上限 1MB）' });
     }
-    const diagram = store.create({
-      name: typeof body.name === 'string' ? body.name : undefined,
+    const diagram = store.create(name, {
       description: typeof body.description === 'string' ? body.description : undefined,
       tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
       source: typeof body.source === 'string' ? body.source : undefined,
       theme: typeof body.theme === 'string' ? body.theme : undefined,
     });
+    if (!diagram) return reply.status(409).send({ error: `已存在同名文件「${name}」` });
     return reply.status(201).send({ diagram });
   });
 
-  app.get('/api/diagrams/:id', async (req, reply) => {
-    const id = Number((req.params as any).id);
-    if (!Number.isInteger(id) || id <= 0) return reply.status(400).send({ error: 'id 必须是正整数' });
-    const diagram = store.get(id);
-    if (!diagram) return reply.status(404).send({ error: '图不存在' });
+  app.get('/api/diagrams/:name', async (req, reply) => {
+    const name = normalizeName((req.params as any).name);
+    if (!name) return reply.status(400).send({ error: '文件名非法' });
+    const diagram = store.get(name);
+    if (!diagram) return reply.status(404).send({ error: `文件「${name}」不存在` });
     return { diagram };
   });
 
-  app.put('/api/diagrams/:id', async (req, reply) => {
-    const id = Number((req.params as any).id);
-    if (!Number.isInteger(id) || id <= 0) return reply.status(400).send({ error: 'id 必须是正整数' });
+  app.put('/api/diagrams/:name', async (req, reply) => {
+    const name = normalizeName((req.params as any).name);
+    if (!name) return reply.status(400).send({ error: '文件名非法' });
     const body = (req.body ?? {}) as Record<string, any>;
     const patch: Record<string, unknown> = {};
-    if (typeof body.name === 'string') patch.name = body.name;
+    if (typeof body.name === 'string') patch.name = body.name; // 改名
     if (typeof body.description === 'string') patch.description = body.description;
     if (Array.isArray(body.tags)) patch.tags = body.tags.map(String);
     if (typeof body.source === 'string') patch.source = body.source;
     if (typeof body.theme === 'string' || body.theme === null) patch.theme = body.theme;
-    const diagram = store.update(id, patch as any);
-    if (!diagram) return reply.status(404).send({ error: '图不存在' });
+    const diagram = store.update(name, patch as any);
+    if (!diagram) {
+      const target = typeof body.name === 'string' ? normalizeName(body.name) : null;
+      if (target && target !== name && store.exists(target)) {
+        return reply.status(409).send({ error: `已存在同名文件「${target}」` });
+      }
+      return reply.status(404).send({ error: `文件「${name}」不存在` });
+    }
     return { diagram };
   });
 
-  app.delete('/api/diagrams/:id', async (req, reply) => {
-    const id = Number((req.params as any).id);
-    if (!Number.isInteger(id) || id <= 0) return reply.status(400).send({ error: 'id 必须是正整数' });
-    const ok = store.delete(id);
-    if (!ok) return reply.status(404).send({ error: '图不存在' });
+  app.delete('/api/diagrams/:name', async (req, reply) => {
+    const name = normalizeName((req.params as any).name);
+    if (!name) return reply.status(400).send({ error: '文件名非法' });
+    const ok = store.delete(name);
+    if (!ok) return reply.status(404).send({ error: `文件「${name}」不存在` });
     return reply.status(204).send();
   });
 
   // ── 渲染（给 AI / 脚本用：写码 → 出图） ──────────────────
   app.post('/api/render', async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, any>;
-    const source = typeof body.source === 'string' ? body.source : '';
-    if (!source.trim()) return reply.status(400).send({ error: 'source 不能为空' });
+    let source: string | null = null;
+    if (typeof body.name === 'string') {
+      const n = normalizeName(body.name);
+      const diagram = n ? store.get(n) : null;
+      if (!diagram) return reply.status(404).send({ error: `文件「${n ?? body.name}」不存在` });
+      source = diagram.source;
+    } else if (typeof body.source === 'string' && body.source.trim()) {
+      source = body.source;
+    }
+    if (source === null) {
+      return reply.status(400).send({ error: '需要提供 source（D2 源码）或 name（图库里的文件名）' });
+    }
+    const format = body.format === 'png' ? 'png' : 'svg';
     const options = pickCompileOptions(body);
     try {
       const started = performance.now();
       const result = await engine.compileRender(source, options);
       const durationMs = Math.round(performance.now() - started);
+      if (format === 'png') {
+        const scale = options.scale ?? 1;
+        const png = await svgToPng(result.svg, { scale });
+        return {
+          ok: true,
+          format: 'png',
+          pngBase64: png.toString('base64'),
+          bytes: png.length,
+          durationMs,
+        };
+      }
       return {
         ok: true,
+        format: 'svg',
         svg: result.svg,
         renderOptions: result.renderOptions,
         durationMs,
@@ -143,17 +176,26 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   });
 
   // ── 导出（给人和 AI 直接看的 URL） ───────────────────────
-  app.get('/api/diagrams/:id/export.svg', async (req, reply) => {
-    const id = Number((req.params as any).id);
-    if (!Number.isInteger(id) || id <= 0) return reply.status(400).send({ error: 'id 必须是正整数' });
-    const diagram = store.get(id);
-    if (!diagram) return reply.status(404).send({ error: '图不存在' });
+  app.get('/api/diagrams/:name/export.svg', async (req, reply) => exportImage(req, reply, 'svg'));
+  app.get('/api/diagrams/:name/export.png', async (req, reply) => exportImage(req, reply, 'png'));
+
+  async function exportImage(req: any, reply: any, format: 'svg' | 'png') {
+    const name = normalizeName((req.params as any).name);
+    if (!name) return reply.status(400).send({ error: '文件名非法' });
+    const diagram = store.get(name);
+    if (!diagram) return reply.status(404).send({ error: `文件「${name}」不存在` });
     const options = pickCompileOptions((req.query ?? {}) as Record<string, unknown>);
     try {
       const result = await engine.compileRender(diagram.source, options);
-      reply.header('Content-Type', 'image/svg+xml; charset=utf-8');
       reply.header('Cache-Control', 'no-cache');
       reply.header('X-Diagram-Name', encodeURIComponent(diagram.name));
+      if (format === 'png') {
+        const scale = options.scale ?? 1;
+        const png = await svgToPng(result.svg, { scale });
+        reply.header('Content-Type', 'image/png');
+        return reply.send(png);
+      }
+      reply.header('Content-Type', 'image/svg+xml; charset=utf-8');
       return reply.send(result.svg);
     } catch (err) {
       if (err instanceof D2Error) {
@@ -161,7 +203,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
       }
       throw err;
     }
-  });
+  }
 
   // ── 静态前端（内嵌 dist/，即 exe 模式下的人机界面） ──────
   const hasAssets = Object.keys(DIST).length > 0;
